@@ -1,0 +1,413 @@
+# shellcheck shell=bash
+# The run driver: what Gas City's formula engine did for feature-from-issue
+# (my-city/formulas/feature-from-issue.toml), one worker box per run.
+#
+#   intake -> gate -> workspace -> plan -> design review loop
+#   -> implement (verified) -> code review loop -> publish -> report (always)
+#
+# Each phase is a turn of the worker's Claude session (typed in with
+# `discobox send`, awaited with `discobox wait`), then a check script the
+# lead streams into the box. A check failure spends an attempt and becomes
+# the next attempt's feedback file, as gc.attempt_log did. Review phases run
+# their reviewers as fresh headless sessions in the box, in parallel, then
+# one turn of the worker's session revises or fixes, then the check judges
+# the reviews. The first failing phase skips the rest (gc.on_fail =
+# abort_scope), and report runs either way (the teardown step).
+#
+# Everything the driver needs to resume is in the run's state.json, so a
+# restarted lead (or a killed driver) carries on where it stopped: a turn
+# already typed in is awaited, not typed again; reviewer lanes whose review
+# exists are not rerun.
+
+# shellcheck source=box.sh
+. "$FACTORY_DIR/lib/box.sh"
+# shellcheck source=limits.sh
+. "$FACTORY_DIR/lib/limits.sh"
+
+# name kind max-attempts check
+PHASE_TABLE="
+intake        agent  3 intake-recorded
+gate          gate   1 gate-open
+workspace     agent  2 workspace-ready
+plan          agent  3 plan-ready
+design-review review 4 design-review-approved
+implement     agent  3 verify-build
+code-review   review 4 code-review-approved
+publish       agent  2 publish-recorded
+"
+
+phase_field() { awk -v p="$1" -v f="$2" '$1 == p { print $f }' <<<"$PHASE_TABLE"; }
+phase_names() { awk 'NF { print $1 }' <<<"$PHASE_TABLE"; }
+
+# The review phases: their lanes (reviewers/<prefix>-<lane>.md) and the
+# worker phase that revises or fixes after each round.
+review_lanes() { case $1 in design-review) echo "architecture testing security" ;; code-review) echo "correctness design tests security" ;; esac; }
+review_prefix() { case $1 in design-review) echo design ;; code-review) echo code ;; esac; }
+review_fix() { case $1 in design-review) echo design-revise ;; code-review) echo code-fix ;; esac; }
+
+now() { printf '%s' "${FACTORY_NOW:-$(date +%s)}"; }
+snooze() { ${FACTORY_SLEEP:-sleep} "$1"; }
+# snooze_until <epoch>: sleep in chunks, so a long wait still logs and a
+# changed clock is noticed.
+snooze_until() {
+  local left
+  while left=$(( $1 - $(now) )); [ "$left" -gt 0 ]; do
+    snooze $(( left < 600 ? left : 600 ))
+    [ -n "${FACTORY_NOW:-}" ] && break   # tests: a fixed clock never moves
+  done
+}
+
+fail_run() {
+  rset "$RUN" outcome=fail "failed_phase=$1" "stop_reason=$2"
+  log "run failed at $1: $2"
+}
+
+# ------------------------------------------------------------------ the box
+
+# ensure_box: create the worker box, or reuse the box an earlier failed run
+# of the same issue kept (as Gas City reused a kept workspace), and wait
+# for its harness to come up.
+ensure_box() {
+  local repo num url pr_mode out
+  BOX=$(rget "$RUN" box)
+  if [ -z "$BOX" ]; then
+    repo=$(rget "$RUN" repo) num=$(rget "$RUN" issue) url=$(rget "$RUN" url) pr_mode=$(rget "$RUN" pr_mode)
+    BOX=$(box_find "$repo" "$num")
+    if [ -n "$BOX" ]; then
+      log "reusing box $BOX from an earlier run of $repo#$num"
+      box_start "$BOX" || { fail_run start "cannot start kept box $BOX"; return 1; }
+      box_tag "$BOX" "feature.run_id=$RUN" feature.phase=starting feature.status=running
+    else
+      out=$(box_create "$RUN" "$repo" "$num" "$url" "$pr_mode" 2>&1) \
+        || { fail_run start "cannot create the worker box: $(tail -n 1 <<<"$out")"; return 1; }
+      BOX=$out
+      log "created box $BOX (discobox:///$BOX) for $url"
+    fi
+    rset "$RUN" "box=$BOX" status=running
+    # The harness starts with no prompt; wait until it sits idle.
+    box_wait "$BOX" 20s >/dev/null || log "the harness did not report ready; carrying on"
+    if [ "${FACTORY_INSTALL_JJ:-1}" = 1 ] && [ "${FEATURE_VCS:-auto}" != git ]; then
+      box_exec "$BOX" bash -lc 'command -v jj >/dev/null || brew install jj' >/dev/null 2>&1 \
+        || log "could not install jj in $BOX; the run will use git"
+    fi
+  fi
+  return 0
+}
+
+# ------------------------------------------------------------------ turns
+
+# agent_turn: wait for the worker's turn to end. Handles what Gas City's
+# wake order did: a usage limit (wait for the reset, then tell it to carry
+# on), other API errors (back off and carry on), a quiet turn (nudge), and a
+# question for a person (leave it to them; the box shows it). Sets TURN_ERR
+# and returns 1 when the turn cannot be finished.
+agent_turn() {
+  local after="" res rc held nudges=0 errors=0 transport=0 is_err ts text hit wake idle limit question
+  TURN_ERR=""
+  while :; do
+    idle=${FACTORY_TURN_IDLE:-30m} limit=""
+    # While a question is on screen: no nudges, and only so long for a
+    # person to answer it in the box.
+    if [ "$(rget "$RUN" status)" = needs-input ]; then idle="" limit=${FACTORY_QUESTION_WAIT:-30m}; fi
+    res=$(box_wait "$BOX" "$idle" "$after" "$limit"); rc=$?
+    if [ "$rc" -eq 124 ] && [ -n "$limit" ]; then
+      # Nobody answered: take the question to the issue and stop the box,
+      # rather than leave it running for a person who is not watching it.
+      question=$(box_capture "$BOX" 30 | grep -v '^[[:space:]]*$' | tail -n 15 | tr -s ' ' | tr '\n' ' ' | cut -c1-600)
+      box_dismiss "$BOX" || true
+      rset "$RUN" status=running "needs_human=the worker asked: $question"
+      TURN_ERR="needs-human: the worker asked a question nobody answered in the box within $limit"
+      return 1
+    fi
+    if [ "$rc" -ne 0 ]; then
+      transport=$((transport + 1))
+      [ "$transport" -gt 10 ] && { TURN_ERR="cannot wait on box $BOX (exit $rc)"; return 1; }
+      snooze 30; continue
+    fi
+    transport=0
+    held=${res%% *} after=${res##* }
+    case $held in
+      finished|hook:StopFailure)
+        IFS=$'\t' read -r is_err ts text < <(last_turn "$BOX")
+        if [ "$is_err" = true ] && is_limit_text "$text"; then
+          hit=$(iso_epoch "$ts") || hit=$(now)
+          wake=$(limit_wake_epoch "$text" "$hit")
+          rset "$RUN" status=limit "limit_until=$wake"
+          box_tag "$BOX" feature.status=limit
+          log "usage limit ($text); carrying on at $(date -u -d "@$wake" +%FT%TZ 2>/dev/null || date -u -r "$wake" +%FT%TZ)"
+          snooze_until "$wake"
+          rset "$RUN" status=running limit_until=
+          box_tag "$BOX" feature.status=running
+          box_send "$BOX" "Your usage limit has reset. Continue the phase you were working on from where you left off."
+          after=""; continue
+        fi
+        if [ "$is_err" = true ]; then
+          errors=$((errors + 1))
+          [ "$errors" -gt 5 ] && { TURN_ERR="the worker's turns keep ending in API errors: $text"; return 1; }
+          log "turn ended with an API error ($text); retrying in $((60 * errors))s"
+          snooze $((60 * errors))
+          box_send "$BOX" "The last turn ended with an API error. Continue the phase you were working on from where you left off."
+          after=""; continue
+        fi
+        [ "$(rget "$RUN" status)" = running ] || { rset "$RUN" status=running; box_tag "$BOX" feature.status=running; }
+        return 0 ;;
+      blocked*)
+        if [ "$(rget "$RUN" status)" != needs-input ]; then
+          rset "$RUN" status=needs-input
+          box_tag "$BOX" feature.status=needs-input
+          log "the worker is waiting on a person ($held); answer it in the box: discobox attach $BOX"
+          box_capture "$BOX" 20 | sed 's/^/  | /' >>"$LOG_FILE"
+        fi
+        continue ;;
+      idle)
+        nudges=$((nudges + 1))
+        if [ "$nudges" -gt "${FACTORY_MAX_NUDGES:-6}" ]; then
+          TURN_ERR="the worker stayed quiet without ending its turn after $((nudges - 1)) nudges"
+          return 1
+        fi
+        log "the worker has been quiet for $idle without ending its turn; nudge $nudges"
+        box_capture "$BOX" 20 | sed 's/^/  | /' >>"$LOG_FILE"
+        box_send "$BOX" "You have been quiet for $idle without ending your turn. If you are waiting on something you started, check on it and carry on. When the phase is done, record its result and end your turn."
+        after=""; continue ;;
+      *)
+        TURN_ERR="unexpected wait result: $res"; return 1 ;;
+    esac
+  done
+}
+
+# send_phase <phase> <attempt> <max> [extra]: type the phase in, once. The
+# state remembers what was typed, so a restarted driver only waits.
+send_phase() {
+  local phase=$1 attempt=$2 max=$3 extra=${4:-} msg
+  [ "$(rget "$RUN" sent)" = "$phase:$attempt" ] && return 0
+  wstate_set "$BOX" "feature.step.$phase=" >/dev/null 2>&1
+  msg="Use the feature-from-issue skill, phase \`$phase\` (attempt $attempt of $max)."
+  [ "$attempt" -gt 1 ] && msg="$msg The check rejected the previous attempt: read \$HOME/feature-run/feedback/$phase-$((attempt - 1)).txt first."
+  [ -n "$extra" ] && msg="$msg $extra"
+  box_send "$BOX" "$msg" || return 1
+  rset "$RUN" "sent=$phase:$attempt"
+}
+
+# ------------------------------------------------------------------ checks
+
+# check_phase <phase> <check> <attempt>: run the check; 0 pass, 1 not yet,
+# 75 could not run. CHECK_REASON holds its first complaint. A "not yet"
+# leaves its stderr in the box as the next attempt's feedback file.
+check_phase() {
+  local phase=$1 check=$2 attempt=$3 rd out err rc tries=0
+  rd=$(run_dir "$RUN"); out="$rd/check-$phase-$attempt.out"; err="$rd/check-$phase-$attempt.err"
+  while :; do
+    run_check "$BOX" "$check" "$phase" "$attempt" "$out" "$err"; rc=$?
+    case $rc in
+      0|1) break ;;
+      124) echo "feature-check: the check timed out after ${FACTORY_CHECK_TIMEOUT:-1800}s" >>"$err"; rc=1; break ;;
+      *) tries=$((tries + 1))
+         if [ "$tries" -gt 5 ]; then rc=75; break; fi
+         log "check $check could not run (exit $rc); retrying"
+         snooze 60 ;;
+    esac
+  done
+  { sed "s/^/  $check: /" "$out"; sed "s/^/  $check: /" "$err"; } >>"$LOG_FILE" 2>/dev/null
+  CHECK_REASON=$(grep -m 1 '^feature-check:' "$err" 2>/dev/null | sed 's/^feature-check: //')
+  [ -n "$CHECK_REASON" ] || CHECK_REASON=$(tail -n 1 "$err" 2>/dev/null)
+  if [ "$rc" -eq 1 ]; then
+    box_put "$BOX" "feature-run/feedback/$phase-$attempt.txt" <"$err" \
+      || log "could not write the feedback file for $phase attempt $attempt"
+  fi
+  return "$rc"
+}
+
+# ------------------------------------------------------------------ phases
+
+# run_gate: Gas City's gate step, minus its lock (one box per issue).
+run_gate() {
+  local verdict
+  verdict=$(wstate_get "$BOX" feature.intake.verdict)
+  rset "$RUN" "intake_verdict=$verdict"
+  check_phase gate gate-open 1 && return 0
+  fail_run gate "$(wstate_get "$BOX" feature.stop_reason | grep . || echo "$CHECK_REASON")"
+  return 1
+}
+
+# run_agent_phase <phase>: turns and checks until it passes or runs out.
+run_agent_phase() {
+  local phase=$1 max check attempt step rc
+  max=$(phase_field "$phase" 3) check=$(phase_field "$phase" 4)
+  attempt=$(rget "$RUN" "attempt.$phase"); attempt=${attempt:-1}
+  while [ "$attempt" -le "$max" ]; do
+    rset "$RUN" "attempt.$phase=$attempt"
+    box_tag "$BOX" "feature.attempt=$attempt"
+    send_phase "$phase" "$attempt" "$max" || { fail_run "$phase" "cannot type into box $BOX"; return 1; }
+    agent_turn || { fail_run "$phase" "$TURN_ERR"; return 1; }
+    step=$(wstate_get "$BOX" "feature.step.$phase")
+    if [ "$step" = fail ]; then
+      rset "$RUN" "needs_human=$(wstate_get "$BOX" feature.needs_human)"
+      fail_run "$phase" "$(wstate_get "$BOX" feature.stop_reason | grep . || echo "$phase recorded a failure")"
+      return 1
+    fi
+    check_phase "$phase" "$check" "$attempt"; rc=$?
+    case $rc in
+      0) rset "$RUN" sent=; log "$phase passed (attempt $attempt)"; return 0 ;;
+      1) log "$phase: check failed (attempt $attempt of $max): $CHECK_REASON"
+         attempt=$((attempt + 1)); rset "$RUN" sent= ;;
+      *) fail_run "$phase" "the $check check could not run: $CHECK_REASON"; return 1 ;;
+    esac
+  done
+  fail_run "$phase" "the $check check failed after $max attempts: $CHECK_REASON"
+  return 1
+}
+
+# run_lanes <phase> <attempt>: every reviewer of the round, in parallel,
+# each a fresh headless session. A lane stopped by a usage limit waits for
+# the reset; one that fails otherwise is retried twice. Sets LANE_ERR.
+run_lanes() {
+  local phase=$1 attempt=$2 lane prefix rd pids=() failed=()
+  prefix=$(review_prefix "$phase"); rd=$(run_dir "$RUN")
+  for lane in $(review_lanes "$phase"); do
+    (
+      tries=0
+      while :; do
+        lane_done "$BOX" "$phase" "$attempt" "$lane" && exit 0
+        out="$rd/lane-$phase-$attempt-$lane.json"
+        run_lane "$BOX" "$FACTORY_DIR/reviewers/$prefix-$lane.md" "$attempt" "$out"
+        lane_done "$BOX" "$phase" "$attempt" "$lane" && exit 0
+        text=$(jq -r '.result // empty' "$out" 2>/dev/null)
+        if is_limit_text "$text"; then
+          wake=$(limit_wake_epoch "$text" "$(now)")
+          log "$phase lane $lane hit a usage limit ($text); retrying after the reset"
+          snooze_until "$wake"
+          continue
+        fi
+        tries=$((tries + 1))
+        [ "$tries" -gt 2 ] && { log "$phase lane $lane failed: ${text:-$(tail -c 300 "$out.err" 2>/dev/null)}"; exit 1; }
+        log "$phase lane $lane wrote no review; retrying"
+        snooze 30
+      done
+    ) &
+    pids+=("$!:$lane")
+  done
+  for p in "${pids[@]}"; do wait "${p%%:*}" || failed+=("${p#*:}"); done
+  [ ${#failed[@]} -eq 0 ] && return 0
+  LANE_ERR="reviewer lanes wrote no review: ${failed[*]}"
+  return 1
+}
+
+# run_review_phase <phase>: rounds of reviews, fixes and the judging check.
+run_review_phase() {
+  local phase=$1 max check fix attempt rc
+  max=$(phase_field "$phase" 3) check=$(phase_field "$phase" 4) fix=$(review_fix "$phase")
+  attempt=$(rget "$RUN" "attempt.$phase"); attempt=${attempt:-1}
+  while [ "$attempt" -le "$max" ]; do
+    rset "$RUN" "attempt.$phase=$attempt"
+    box_tag "$BOX" "feature.attempt=$attempt"
+    run_lanes "$phase" "$attempt" || { fail_run "$phase" "$LANE_ERR"; return 1; }
+    log "$phase round $attempt: reviews written"
+    # The fix turn uses the round's number, so it reads the right reviews.
+    if [ "$(rget "$RUN" sent)" != "$fix:$attempt" ]; then
+      wstate_set "$BOX" "feature.step.$fix=" >/dev/null 2>&1
+      box_send "$BOX" "Use the feature-from-issue skill, phase \`$fix\` (attempt $attempt of $max). A = $attempt." \
+        || { fail_run "$phase" "cannot type into box $BOX"; return 1; }
+      rset "$RUN" "sent=$fix:$attempt"
+    fi
+    agent_turn || { fail_run "$phase" "$TURN_ERR"; return 1; }
+    check_phase "$phase" "$check" "$attempt"; rc=$?
+    case $rc in
+      0) rset "$RUN" sent=; log "$phase passed (round $attempt)"; return 0 ;;
+      1) log "$phase round $attempt: $CHECK_REASON"; attempt=$((attempt + 1)); rset "$RUN" sent= ;;
+      *) fail_run "$phase" "the $check check could not run: $CHECK_REASON"; return 1 ;;
+    esac
+  done
+  fail_run "$phase" "still blocked after $max rounds: $CHECK_REASON"
+  return 1
+}
+
+# ------------------------------------------------------------------ report
+
+# label_result: swap <prefix>:building for the result label, only when this
+# factory's poller started the run (a manual run's labels, and another
+# factory's, such as Gas City's gc:building, are left alone).
+label_result() {
+  local url outcome verdict building result
+  url=$(rget "$RUN" url) outcome=$(rget "$RUN" outcome) verdict=$(rget "$RUN" intake_verdict)
+  building="${FEATURE_AUTO_LABEL_PREFIX:-db}:building"
+  gh issue view "$url" --json labels --jq '.labels[].name' 2>/dev/null | grep -qxF "$building" || return 0
+  if [ "$outcome" = pass ]; then result=done
+  elif [ -n "$(rget "$RUN" needs_human)" ]; then result=needs-info
+  elif [ -n "$verdict" ] && [ "$verdict" != ready_to_build ]; then result=needs-info
+  else result=failed
+  fi
+  if gh issue edit "$url" --remove-label "$building" --add-label "${building%:building}:$result" >/dev/null 2>&1; then
+    log "labelled $url ${building%:building}:$result"
+  else
+    log "could not relabel $url; it still holds $building (one of the poller's slots)"
+  fi
+}
+
+# report_run: the teardown. The worker writes the report and the issue
+# comment; the lead relabels the issue and archives the box on a pass with a
+# PR, or stops and keeps it for inspection otherwise. Either way no worker
+# box is left running once its run is done: finished, failed, or waiting on
+# a person, whose question is on the issue by then.
+report_run() {
+  local outcome pr_url msg
+  outcome=$(rget "$RUN" outcome); outcome=${outcome:-pass}
+  rset "$RUN" "outcome=$outcome" phase=report
+  if [ -n "$BOX" ]; then
+    box_tag "$BOX" feature.phase=report
+    if [ "$(rget "$RUN" sent)" != report:1 ]; then
+      msg="Use the feature-from-issue skill, phase \`report\`. The run's outcome is $outcome."
+      [ "$outcome" = fail ] && msg="$msg It failed in phase $(rget "$RUN" failed_phase): $(rget "$RUN" stop_reason)"
+      [ -n "$(rget "$RUN" needs_human)" ] && msg="$msg It stopped because a person must decide something; put this in the issue comment, as the report phase says: $(rget "$RUN" needs_human)"
+      box_send "$BOX" "$msg" && rset "$RUN" sent=report:1
+    fi
+    FACTORY_MAX_NUDGES=2 agent_turn || log "report: $TURN_ERR"
+    pr_url=$(wstate_get "$BOX" feature.pr_url)
+    rset "$RUN" "pr_url=$pr_url"
+  fi
+  label_result
+  if [ -n "$BOX" ]; then
+    if [ "$outcome" = pass ] && [ -n "$pr_url" ]; then
+      box_tag "$BOX" feature.status=passed
+      box_archive "$BOX" && log "archived box $BOX; the work is in $pr_url"
+    else
+      if [ -n "$(rget "$RUN" needs_human)" ]; then box_tag "$BOX" feature.status=needs-human
+      else box_tag "$BOX" "feature.status=$outcome"; fi
+      box_stop "$BOX" && log "stopped box $BOX and kept it (discobox:///$BOX); relabel the issue to run it again"
+    fi
+  fi
+  rset "$RUN" status=finished sent= "finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  log "run finished: $outcome${pr_url:+ ($pr_url)}"
+}
+
+# ------------------------------------------------------------------ main
+
+# drive <run-id>: drive one run to the end. Safe to run again after a stop.
+drive() {
+  local phase started=0 kind
+  RUN=$1
+  [ -d "$(run_dir "$RUN")" ] || die "no run $RUN"
+  LOG_FILE="$(run_dir "$RUN")/drive.log" LOG_TAG="drive $RUN"
+  [ "$(rget "$RUN" status)" = finished ] && { log "already finished"; return 0; }
+  BOX=""
+  if [ -z "$(rget "$RUN" outcome)" ] && ensure_box; then
+    for phase in $(phase_names); do
+      # Resume: skip the phases before the recorded one.
+      [ "$started" = 1 ] || [ "$phase" = "$(rget "$RUN" phase)" ] || [ -z "$(rget "$RUN" phase)" ] || continue
+      started=1
+      rset "$RUN" "phase=$phase"
+      box_tag "$BOX" "feature.phase=$phase"
+      kind=$(phase_field "$phase" 2)
+      if [ "$phase" = publish ] && [ "$(rget "$RUN" pr_mode)" = none ]; then
+        log "publish skipped: pr_mode none"; continue
+      fi
+      case $kind in
+        gate) run_gate || break ;;
+        agent) run_agent_phase "$phase" || break ;;
+        review) run_review_phase "$phase" || break ;;
+      esac
+      [ "$phase" = intake ] && rset "$RUN" "intake_verdict=$(wstate_get "$BOX" feature.intake.verdict)"
+    done
+  fi
+  BOX=${BOX:-$(rget "$RUN" box)}
+  report_run
+}

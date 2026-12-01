@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# factory: the software factory's lead, run in a long-lived discobox.
+#
+#   factory serve                     the loop the lead box's service runs
+#   factory poll                      one label poll, now
+#   factory start <issue-url> [--pr-mode none|draft|ready]
+#                                     start a run by hand (no labels needed)
+#   factory drive <run-id>            drive one run (serve starts these)
+#   factory status                    every run, and where it stands
+#   factory log <run-id>              a run's driver log
+#
+# State: $FACTORY_STATE (default ~/.local/state/software-factory).
+set -uo pipefail
+
+FACTORY_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=../lib/common.sh
+. "$FACTORY_DIR/lib/common.sh"
+# shellcheck source=../lib/poll.sh
+. "$FACTORY_DIR/lib/poll.sh"
+
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+# ensure_driver <run-id>: a drive process for the run, unless one is alive.
+ensure_driver() {
+  local id=$1 pidf pid
+  pidf="$(run_dir "$id")/drive.pid"
+  pid=$(cat "$pidf" 2>/dev/null)
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && return 0
+  log "driving run $id"
+  if command -v setsid >/dev/null 2>&1; then
+    setsid nohup "$FACTORY_DIR/bin/factory" drive "$id" >>"$(run_dir "$id")/drive.out" 2>&1 </dev/null &
+  else
+    nohup "$FACTORY_DIR/bin/factory" drive "$id" >>"$(run_dir "$id")/drive.out" 2>&1 </dev/null &
+  fi
+  echo "$!" >"$pidf"
+}
+
+cmd_serve() {
+  local tick=${FACTORY_TICK:-60} last_poll=0 t id warned=""
+  mkdir -p "$RUNS_DIR"
+  LOG_FILE="$FACTORY_STATE/serve.log" LOG_TAG=serve
+  log "serving from $FACTORY_DIR (state $FACTORY_STATE)"
+  while :; do
+    trim_log "$LOG_FILE" 2000
+    load_credentials
+    # Monitors and background programs do not keep a box up; a lease does.
+    command -v discobox-power >/dev/null 2>&1 \
+      && discobox-power keepalive software-factory --for 20m >/dev/null 2>&1
+    if ! "${DISCOBOX:-discobox}" ls -q >/dev/null 2>&1; then
+      [ -n "$warned" ] || log "the discobox API refuses this box; start it with --discobox-api (see README). Retrying every ${tick}s"
+      warned=1; sleep "$tick"; continue
+    fi
+    warned=""
+    t=$(date +%s)
+    if [ $((t - last_poll)) -ge "${FACTORY_POLL_INTERVAL:-900}" ]; then
+      ( poll_once ) || log "poll failed; see $FACTORY_STATE/poll/poll.log"
+      last_poll=$t
+    fi
+    for id in $(run_ids); do
+      [ "$(rget "$id" status)" = finished ] || ensure_driver "$id"
+    done
+    sleep "$tick"
+  done
+}
+
+cmd_drive() {
+  local id=${1:-} lock
+  [ -n "$id" ] || usage 1
+  # shellcheck source=../lib/drive.sh
+  . "$FACTORY_DIR/lib/drive.sh"
+  load_credentials
+  # One driver per run: a lock directory holding the owner's pid.
+  lock="$(run_dir "$id")/drive.lock"
+  if ! mkdir "$lock" 2>/dev/null; then
+    if kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null; then
+      echo "run $id is already being driven by pid $(cat "$lock/pid")" >&2; exit 0
+    fi
+    rm -rf "$lock"; mkdir "$lock" || exit 1
+  fi
+  echo $$ >"$lock/pid"
+  trap 'rm -rf "$lock"' EXIT
+  drive "$id"
+}
+
+cmd_status() {
+  local id
+  printf '%-42s %-8s %-14s %-4s %-12s %s\n' RUN OUTCOME PHASE TRY STATUS BOX
+  for id in $(run_ids); do
+    local p; p=$(rget "$id" phase)
+    printf '%-42s %-8s %-14s %-4s %-12s %s\n' "$id" "$(rget "$id" outcome | grep . || echo -)" \
+      "$p" "$(rget "$id" "attempt.$p" | grep . || echo -)" "$(rget "$id" status)" \
+      "$(rget "$id" box | grep . || echo -)"
+  done
+}
+
+case "${1:-}" in
+  serve) cmd_serve ;;
+  poll) load_credentials; mkdir -p "$RUNS_DIR"; poll_once ;;
+  start)
+    shift; url=${1:-}; [ -n "$url" ] || usage 1; shift
+    mode=${FEATURE_AUTO_PR_MODE:-ready}
+    [ "${1:-}" = --pr-mode ] && mode=${2:-}
+    mkdir -p "$RUNS_DIR"
+    start_preflight >&2 || exit 1
+    start_run "$url" "$mode" ;;
+  drive) shift; cmd_drive "$@" ;;
+  status) cmd_status ;;
+  log) shift; cat "$(run_dir "${1:?run id}")/drive.log" ;;
+  -h|--help|help) usage 0 ;;
+  *) usage 1 ;;
+esac

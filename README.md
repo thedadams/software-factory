@@ -1,0 +1,256 @@
+# software-factory
+
+Software factory workflows that run on discobox. The first is
+`feature-from-issue`, moved here from the Gas City city in `~/code/my-city`. A long-lived **lead box** watches GitHub for issues
+labelled `db:build` and drives one **worker box** per issue through the same
+phases, reviews and checks as before:
+
+```
+intake -> gate -> workspace -> plan -> design review loop
+-> implement (verified) -> code review loop -> publish -> report (always)
+```
+
+The lead is a script, not an agent. It types each phase into the worker's
+Claude session (`discobox send`), waits for the turn to end (`discobox
+wait`), and then runs that phase's check script inside the box (`discobox
+exec`). A failed check spends an attempt and becomes the next attempt's
+feedback, as `gc.attempt_log` did. The lead costs no AI usage while it
+waits.
+
+Nothing here has been started yet. See [Starting it](#starting-it).
+
+## Layout
+
+| Path | What it is | Was in Gas City |
+|---|---|---|
+| `bin/factory` | The lead: `serve`, `poll`, `start`, `drive`, `status`, `log` | the controller, `gc sling` |
+| `lib/drive.sh` | The run driver: phases, attempts, review rounds, report | `formulas/feature-from-issue.toml` and the formula engine |
+| `lib/poll.sh` | The label poller | `scripts/poll-labels.sh`, `orders/feature-from-issue-poll.toml` |
+| `lib/limits.sh` | Usage-limit reset times | `assets/session-wake/wake.sh` |
+| `lib/box.sh` | Every discobox call, in one place | gc sessions, nudges |
+| `checks/` | The check gates, run inside the worker box | `checks/` (beads replaced by `run.json`) |
+| `worker-skills/feature-from-issue/` | The worker's skill: one file per phase | `prompts/*.md` |
+| `reviewers/` | The seven reviewer lanes, run as fresh headless sessions | `prompts/dr-*.md`, `prompts/cr-*.md` |
+| `roles/` | GitHub credential policies for the lead and the workers | (none: Gas City used your own `gh` login) |
+| `.discobox/services/10-factory.sh` | Starts `bin/factory serve` at the lead box's boot | the gc supervisor |
+| `factory.env` | Every setting | the order env tables, `feature-from-issue.env` |
+| `bin/start-lead`, `bin/request-access` | Create the lead box; ask for its credentials | |
+| `tests/` | Offline tests with stub `discobox`, `gh`, `claude` and Jev | `tests/` |
+
+## How a run works
+
+1. **Poll.** Every 15 minutes the lead lists `db:build` issues in
+   `FEATURE_AUTO_REPOS`. An allowlisted labeller's issue is swapped to
+   `db:building` and recorded as a run, up to `FEATURE_AUTO_MAX_ACTIVE` (3)
+   runs in flight. Another user's label is marked `db:rejected`. All of this
+   is unchanged from Gas City except the prefix: `db:` instead of `gc:`.
+   The poller creates the six `db:*` labels in each repository the first
+   time it finds a `db:build` issue there.
+2. **Box.** The lead creates a worker box from the repository:
+   - its harness starts with no prompt;
+   - it gets the worker skill;
+   - it is bound GitHub (`roles/github-worker.json`, this repository only)
+     and TypeSafe (only `api.typesafe.ai`);
+   - it is tagged `feature.run`, `feature.repo`, `feature.issue`,
+     `feature.phase`, `feature.attempt` and `feature.status`, so
+     `discobox ls --tag feature.run` shows every run.
+
+   If an earlier failed run of the same issue left its box, the lead starts
+   that box again instead, as Gas City reused a kept workspace.
+3. **Phases.** For each phase the lead types
+   `Use the feature-from-issue skill, phase <name> (attempt N of M).` and
+   waits for the turn to end. Then it streams `checks/lib.sh` plus that
+   phase's check into the box over stdin, so nothing the agent edits in the
+   box changes the check:
+
+   | Phase | Attempts | Check | Worker phase file |
+   |---|---|---|---|
+   | intake | 3 | `intake-recorded` (Jev judges open questions) | `intake.md` |
+   | gate | 1 | `gate-open` | none: the lead only checks |
+   | workspace | 2 | `workspace-ready` | `workspace.md` |
+   | plan | 3 | `plan-ready` | `plan.md` |
+   | design review | 4 rounds | `design-review-approved` (Jev) | lanes, then `design-revise.md` |
+   | implement | 3 | `verify-build` (each commit) | `implement.md` |
+   | code review | 4 rounds | `code-review-approved` (Jev + verify) | lanes, then `code-fix.md` |
+   | publish | 2 | `publish-recorded` (new) | `publish.md` |
+   | report | always | none | `report.md` |
+
+4. **Reviews.** Each round runs its reviewers in parallel. Each is a fresh
+   `claude -p` session in the worker box (`reviewers/*.md`), so it shares
+   nothing with the author's session, as separate gc agents didn't. The
+   worker's own session then revises the plan or folds in the fixes, and the
+   check judges the round's reviews.
+5. **Report.** It always runs:
+   - the worker writes `report.md` and the sticky issue comment;
+   - the lead swaps `db:building` for `db:done`, `db:needs-info` or
+     `db:failed`;
+   - a passed run with a PR has its box archived (`discobox rm`; a person
+     can still bring it back);
+   - any other run's box is stopped and kept for inspection, tagged
+     `feature.status=needs-human` when it is waiting on a person.
+
+   No worker box is left running once its run is done, whether it
+   finished, failed, or stopped to ask a person.
+
+### What the lead handles that Gas City needed extra parts for
+
+- **Usage limits.** When a turn ends, the lead reads the worker's
+  transcript. On a limit message it sleeps until the reset plus
+  `FACTORY_LIMIT_GRACE`, then tells the worker to carry on. This uses the
+  wake script's parser (`lib/limits.sh`).
+  - A turn that ends on another API error is retried with backoff.
+  - A reviewer lane that hits a limit waits for the reset and runs again.
+- **Quiet turns.** If the worker's terminal sits quiet for
+  `FACTORY_TURN_IDLE` (30m) without ending its turn, the lead nudges it, up
+  to `FACTORY_MAX_NUDGES` times, then fails the phase.
+- **Questions.** A worker that needs a person's decision records it
+  (`feature.needs_human`) and stops the phase rather than asking in the
+  chat. If it asks in the chat anyway (`blocked`), the run is tagged
+  `feature.status=needs-input` and you have `FACTORY_QUESTION_WAIT` (30m) to
+  answer it in the box (`discobox attach <box>`). After that the lead
+  dismisses the question, and the run ends the same way. Either way the
+  question goes in the issue comment, the issue is labelled `db:needs-info`,
+  and the box is stopped. Answer on the issue and add `db:build` again: the
+  rerun reuses the stopped box, and intake reads your answer. The lead never
+  nudges a box that is waiting on a person.
+- **Restarts.**
+  - A restarted lead (or a killed driver) resumes from `state.json`. A phase
+    already typed in is awaited, not typed again.
+  - `discobox wait` counts from the last input, so a turn that ended while
+    the lead was down is still seen.
+  - Reviewer lanes whose review already exists are not rerun.
+- **No stall detector.** Nothing kills a worker mid-turn. A box only sleeps
+  when it is idle, and the lead's own box holds a keepalive lease.
+
+### What changed on purpose
+
+- **The run lock is gone.** One box per issue, and the lead refuses a second
+  run for an issue that already has one.
+- **The workspace is the box's clone.** There are no jj workspaces or git
+  worktrees, and nothing to clean up on disk.
+  - jj still works: with `FEATURE_VCS=auto` and `FACTORY_INSTALL_JJ=1`, the
+    lead installs jj with brew, and intake runs `jj git init --colocate` in
+    the clone.
+- **Run state is `$HOME/feature-run/run.json` in the worker box.** It
+  replaces bead metadata. The keys keep their `feature.*` names.
+- **Publish has a check** (`publish-recorded`). Gas City's publish step
+  didn't need one, because closing its bead was the signal.
+- **No `gc mail` summary.** The sticky issue comment and the result label
+  are the notification. `discobox ls --tag feature.run` and
+  `bin/factory status` show the rest.
+- **Not migrated:** the judge diagnostics order (`judge-diagnose.sh`). It
+  checked the gc check sandbox's Keychain access, which no longer exists.
+
+## Starting it
+
+Not done yet. When you want to:
+
+1. **Make this directory the lead's source.** A box gets committed history
+   only (a directory with no repository is copied in whole). Commit this
+   directory, and push it if you want the lead to track a remote.
+2. **Create the two project secrets** the workers are given:
+   ```sh
+   discobox secret create github ...     # a GitHub token (a bot account is best)
+   discobox secret create typesafe ...   # the TypeSafe API key
+   ```
+3. **Create the lead box.** `bin/start-lead` prints the command; run it with
+   `--yes`:
+   ```sh
+   discobox run -d -H shell --discobox-api --tag factory.lead .
+   discobox rename <the new box> software-factory
+   ```
+   - The shell harness means no agent runs in the lead.
+   - `.discobox/services/10-factory.sh` starts `bin/factory serve` at boot.
+4. **Ask for the lead's credentials.** In the lead box's shell, run
+   `bin/request-access`, then approve both requests in the console's inbox
+   (F4):
+   - GitHub use, `roles/github-lead.json`: reading issues and moving labels.
+   - GitHub delegation, `roles/github-worker.json`: what the lead binds to
+     each worker.
+   - TypeSafe delegation: `api.typesafe.ai` only.
+5. **Decide whether to keep the Gas City poller.** The two factories use
+   different labels (`gc:build` and `db:build`), so they can run side by
+   side: label an issue for whichever one should build it. Never give one
+   issue both labels. Turn the Gas City poller off when you are done with
+   it (remove `orders/feature-from-issue-poll.toml` from `my-city`, or
+   empty its `FEATURE_AUTO_RIGS`).
+
+Once it's running:
+
+```sh
+discobox exec software-factory -- bin/factory status        # every run
+discobox exec software-factory -- bin/factory log <run-id>  # one run's driver log
+discobox ls --tag feature.run                              # the worker boxes
+discobox capture <box>                                     # what a worker shows
+discobox exec software-factory -- bin/factory start https://github.com/libarrie/libarrie/issues/12
+```
+
+## Settings
+
+All settings are in `factory.env`. A variable already set in the
+environment wins.
+
+| Setting | Default | Was |
+|---|---|---|
+| `FEATURE_AUTO_REPOS` | `libarrie/libarrie` | `FEATURE_AUTO_RIGS` (rig names) |
+| `FEATURE_AUTO_ALLOW`, `_MAX_ACTIVE`, `_PR_MODE` | `thedadams`, `3`, `ready` | unchanged |
+| `FEATURE_AUTO_LABEL_PREFIX` | `db` | was `gc`: separate labels, so the two factories never take each other's issues |
+| `FACTORY_POLL_INTERVAL` | `900` | the order's `interval = "15m"` |
+| `FEATURE_VERIFY_COMMAND`, `FEATURE_BASE_BRANCH`, `FEATURE_REQUIRED_LABELS`, `FEATURE_ISSUE_COMMENTS`, `FEATURE_VCS` | empty, empty, empty, `true`, `auto` | the formula's vars |
+| `FEATURE_VERIFY_EACH_COMMIT` | `1` | `feature-from-issue.env` |
+| `FEATURE_JUDGE`, `FEATURE_JEV_MODEL`, `FEATURE_JUDGE_ACCEPT`, `_REJECT`, `_FALLBACK_MODEL` | `auto`, `jev-1.14.0`, `0.8`, `0.2`, `haiku` | unchanged |
+| `FACTORY_HARNESS`, `FACTORY_POOL` | `claude-code`, project default | new: the worker box (its size is the pool's) |
+| `FACTORY_GITHUB_SECRET`, `FACTORY_TYPESAFE_SECRET` | `github`, `typesafe` | new: project secret names (empty binds none) |
+| `FACTORY_REVIEW_MODEL` | Claude Code's default | new: the reviewer lanes |
+| `FACTORY_LIMIT_GRACE`, `FACTORY_LIMIT_FALLBACK` | `120`, `18300` | `SESSION_WAKE_GRACE`, `_FALLBACK` |
+| `FACTORY_TURN_IDLE`, `FACTORY_MAX_NUDGES` | `30m`, `6` | `SESSION_WAKE_IDLE` (15m), `_MAX_NUDGES` |
+| `FACTORY_QUESTION_WAIT` | `30m` | new: how long a question on screen waits before it goes to the issue |
+| `FACTORY_CHECK_TIMEOUT`, `FACTORY_LANE_TIMEOUT` | `1800`, `3600` | the checks' `timeout` |
+
+## Assumptions to confirm on the first real run
+
+Each of these comes from the discobox docs and source, not from running it.
+Each one is used in one place, `lib/box.sh`, so a wrong one is a one-line
+fix there.
+
+1. **`discobox run -d -o json` prints the new box's id as `.id`.** If it
+   doesn't, `box_create` finds the box by its `feature.run_id` tag instead.
+2. **A box created with no prompt starts its Claude session idle,** ready
+   for `discobox send`. The first `discobox wait` waits for it with
+   `idle=20s`.
+3. **`discobox exec` keeps stdout and stderr apart when piped,** since no
+   PTY is allocated. The checks' complaints are read from stderr.
+4. **A usage limit ends the turn** as `finished` or with a `StopFailure`
+   hook, and the transcript's last assistant entry holds the limit message
+   (`isApiErrorMessage`). The lead waits on both.
+5. **The service has the lead box's discobox API access and credentials.**
+   `serve` loads them with `discobox-access env` on every tick, and keeps
+   retrying, with a log line, until `discobox ls` works.
+6. **`gh issue edit --add-label/--remove-label` uses the
+   `addLabelsToLabelable` and `removeLabelsFromLabelable` mutations** that
+   `roles/github-lead.json` allows. If gh uses `updateIssue` instead, add it
+   there, knowing it also allows editing titles and bodies.
+7. **`discobox send-key <box> Escape` dismisses a question on screen.**
+   v0.19.5 lists `Escape` as a key name, so only its effect is unconfirmed.
+8. **Copied skills keep their files.** `run-state` is run with `bash`, so a
+   lost executable bit doesn't matter.
+
+## Tests
+
+```sh
+bash tests/checks.test.sh   # the check gates (ported from Gas City)
+bash tests/poll.test.sh     # the label poller (ported)
+bash tests/drive.test.sh    # whole runs against a stub discobox
+```
+
+What `drive.test.sh` exercises:
+- **A full run:** intake through report.
+- **Usage limits:** a limit in the plan phase, waited out.
+- **Review rounds:** a design review round that forces a second one.
+- **Retries:** a failed build check whose complaint the next attempt reads.
+- **Stops:** a `needs_info` intake stopped at the gate.
+- **Reruns:** a rerun that reuses the kept box.
+- **Questions:** a question answered in the box; a question nobody answers,
+  taken to the issue with the box stopped; a worker that records a decision
+  for a person.
+- **Labels:** a manual run whose labels are left alone.

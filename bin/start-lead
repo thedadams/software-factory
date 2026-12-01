@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# start-lead: create the software factory's lead box from this checkout.
+# Prints what it would run unless given --yes.
+#
+# Run it on your own machine, from a committed checkout of this repository
+# (a box gets committed history only). The lead box:
+#   - runs the shell harness, so it costs no AI usage while it waits;
+#   - starts bin/factory serve at every boot (.discobox/services/10-factory.sh);
+#   - has --discobox-api, so it can create and lead its worker boxes.
+#
+# Before the first run:
+#   1. Create the project secrets the workers are given:
+#        discobox secret create github ...      (a token for the bot or you)
+#        discobox secret create typesafe ...    (the TypeSafe API key)
+#      `discobox secret create --help` lists the options.
+#   2. After the lead starts, open its shell and run bin/request-access to
+#      ask for the lead's own GitHub use and both delegations; approve them
+#      in the console's inbox (F4).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+[ -z "$(git status --porcelain 2>/dev/null)" ] \
+  || echo "warning: uncommitted changes stay behind; only committed history goes into the box" >&2
+
+cmd=(discobox run -d -H shell --discobox-api --tag factory.lead
+  --description "Software factory lead: polls build labels and drives worker boxes"
+  .)
+
+if [ "${1:-}" != --yes ]; then
+  echo "Would run (pass --yes to run it), then name the new box software-factory:"
+  printf '  %q' "${cmd[@]}"; echo
+  exit 0
+fi
+existing=$(discobox ls -q --tag factory.lead 2>/dev/null | head -n 1)
+[ -z "$existing" ] || { echo "a lead box already exists: $existing (discobox ls --tag factory.lead)" >&2; exit 1; }
+"${cmd[@]}"
+# This discobox's `run` takes no --name, so name it afterwards; the
+# README's commands reach it by this name.
+lead=$(discobox ls -q --tag factory.lead | head -n 1)
+[ -n "$lead" ] || { echo "the lead box was not created" >&2; exit 1; }
+discobox rename "$lead" software-factory

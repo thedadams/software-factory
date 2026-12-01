@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# request-access: ask a person, once, for everything the lead needs, as one
+# request per credential (run inside the lead box). Generated from
+# factory.env, so a repository added there is never forgotten:
+#
+#   GitHub  use:      roles/github-lead.json for each repository (labels)
+#           delegate: roles/github-worker.json for each repository, which
+#                     the lead binds to each worker it creates
+#   TypeSafe delegate: api.typesafe.ai only, bound to each worker for the
+#                     Jev judge
+#
+# An approved request replaces the lead's binding of that kind, so the
+# request is always generated whole. Send it again whenever
+# FEATURE_AUTO_REPOS changes.
+#
+#   bin/request-access --print   show the requests
+#   bin/request-access           send them, and wait for the person
+set -euo pipefail
+
+FACTORY_DIR=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=../lib/common.sh
+. "$FACTORY_DIR/lib/common.sh"
+
+repos=${FEATURE_AUTO_REPOS:-}
+[ -n "$repos" ] || die "FEATURE_AUTO_REPOS is empty in factory.env"
+
+gh_args=(discobox-access request --name "${FACTORY_GITHUB_SECRET:-github}" --env-var GH_TOKEN)
+IFS=',' read -r -a list <<<"${repos// /}"
+for r in "${list[@]}"; do
+  gh_args+=(--policy "$FACTORY_DIR/roles/github-lead.json" --policy-arg "owner=${r%%/*}" --policy-arg "repo=${r#*/}")
+done
+for r in "${list[@]}"; do
+  gh_args+=(--delegate-policy "$FACTORY_DIR/roles/github-worker.json" --policy-arg "owner=${r%%/*}" --policy-arg "repo=${r#*/}")
+done
+gh_args+=(--justification "Software factory lead: watch ${repos} for build-labelled issues and label them; hand each worker box GitHub access to its own repository to push a branch and open its PR. Never merges." --wait)
+
+ts_args=(discobox-access request --name "${FACTORY_TYPESAFE_SECRET:-typesafe}"
+  --delegate-route 'POST api.typesafe.ai/v1/systemone'
+  --justification "Software factory lead: hand each worker box the TypeSafe key for the Jev judge that grades its reviews (api.typesafe.ai only)." --wait)
+
+if [ "${1:-}" = --print ]; then
+  printf '%q ' "${gh_args[@]}"; echo; echo
+  printf '%q ' "${ts_args[@]}"; echo
+  exit 0
+fi
+"${gh_args[@]}"
+"${ts_args[@]}"

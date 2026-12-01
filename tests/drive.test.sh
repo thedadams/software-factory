@@ -1,0 +1,310 @@
+#!/usr/bin/env bash
+# Offline tests for the run driver (lib/drive.sh, run as `factory drive`).
+#
+# A stub `discobox` keeps each "box" as a directory: a real git clone of a
+# throwaway origin, a home with the run directory, its tags and its state.
+# `exec` runs the command there. `send` + `send-key Enter` hands the text to
+# a scripted agent (fake-agent below) that does each phase the way the
+# worker skill says, so the real check scripts judge real files. Stub
+# `claude` plays the headless reviewer lanes, stub `curl` plays Jev, stub
+# `gh` records label changes. Run: bash tests/drive.test.sh
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+FACTORY="$HERE/../bin/factory"
+RS="$HERE/../worker-skills/feature-from-issue/run-state"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/boxes"
+
+# --- a throwaway origin ----------------------------------------------------------
+git init -q --bare -b main "$T/origin.git"
+git clone -q "$T/origin.git" "$T/seed" 2>/dev/null
+git -C "$T/seed" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "chore: base"
+git -C "$T/seed" push -q origin main
+
+# --- stub discobox ---------------------------------------------------------------
+cat >"$T/bin/discobox" <<'EOF'
+#!/usr/bin/env bash
+set -uo pipefail
+B="$STUB_BOXES"
+echo "$*" >>"$B/calls.log"
+box() { printf '%s/%s' "$B" "$1"; }
+cmd=$1; shift
+case $cmd in
+  run)
+    n=$(( $(ls -1d "$B"/sbx_* 2>/dev/null | wc -l) + 1 )); id="sbx_$n"; d=$(box "$id")
+    mkdir -p "$d/home"; : >"$d/tags"; : >"$d/env"; echo running >"$d/status"
+    [ -f "$B/next-stuck-on" ] && mv "$B/next-stuck-on" "$d/stuck-on"   # staged by a test
+    while [ $# -gt 1 ]; do
+      case $1 in
+        --tag) echo "$2" >>"$d/tags"; shift 2 ;;
+        -e) echo "$2" >>"$d/env"; shift 2 ;;
+        --bind) echo "$2" >>"$d/binds"; shift 2 ;;
+        -d) shift ;;
+        *) shift 2 ;;
+      esac
+    done
+    git clone -q "$STUB_ORIGIN" "$d/src" 2>/dev/null
+    git -C "$d/src" config user.email t@t; git -C "$d/src" config user.name t
+    # STUB_RUN_TABLE=1: print a table, not JSON, so the box must be found
+    # by its tag.
+    if [ "${STUB_RUN_TABLE:-0}" = 1 ]; then echo "ID $id created"; else printf '{"id":"%s","name":"x"}\n' "$id"; fi ;;
+  rename) printf '%s' "$2" >"$(box "$1")/name" ;;
+  ls)
+    want=(); while [ $# -gt 0 ]; do [ "$1" = --tag ] && want+=("$2"); shift; done
+    for d in "$B"/sbx_*; do
+      [ -d "$d" ] || continue
+      [ "$(cat "$d/status")" = archived ] && continue
+      ok=1; for t in ${want[@]+"${want[@]}"}; do grep -qx -- "$t" "$d/tags" || { case $t in *=*) ok=0 ;; *) grep -q "^$t\(=\|$\)" "$d/tags" || ok=0 ;; esac; }; done
+      [ "$ok" = 1 ] && basename "$d"
+    done
+    exit 0 ;;
+  start) echo running >"$(box "$1")/status" ;;
+  stop) echo stopped >"$(box "$1")/status" ;;
+  rm) echo archived >"$(box "$1")/status" ;;
+  tag) d=$(box "$1"); shift; for kv in "$@"; do grep -v "^${kv%%=*}=" "$d/tags" >"$d/tags.tmp"; mv "$d/tags.tmp" "$d/tags"; echo "$kv" >>"$d/tags"; done ;;
+  capture) echo "(screen of $1)" ;;
+  exec)
+    d=$(box "$1"); shift; [ "$1" = -- ] && shift
+    # A login shell would reload the real PATH (and a real claude); the
+    # stubs must stay first.
+    [ "${1:-}" = bash ] && [ "${2:-}" = -lc ] && set -- bash -c "${@:3}"
+    ( cd "$d/src" && set -a && . "$d/env" && set +a && unset CLAUDE_CONFIG_DIR && HOME="$d/home" "$@" ) ;;
+  send) printf '%s' "$2" >"$(box "$1")/last"; echo "$2" >>"$(box "$1")/inbox" ;;
+  send-key)
+    case $2 in
+      Enter) fake-agent "$1" "$(cat "$(box "$1")/last")" ;;
+      Escape) rm -f "$(box "$1")/stuck" ;;   # the question is dismissed
+    esac ;;
+  wait)
+    d=$(box "$1"); n=$(( $(cat "$d/waits" 2>/dev/null || echo 0) + 1 )); echo "$n" >"$d/waits"
+    # block-on holds a phase: the first wait after that phase is typed in
+    # reports a question for a person, once.
+    if [ -f "$d/block-on" ] && grep -q "phase \`$(cat "$d/block-on")\`" "$d/last" 2>/dev/null; then
+      rm "$d/block-on"; echo "blocked:question r$n"; exit 0
+    fi
+    # stuck-on: the same, but nobody answers: a wait with --for times out
+    # until the question is dismissed.
+    if [ -f "$d/stuck-on" ] && grep -q "phase \`$(cat "$d/stuck-on")\`" "$d/last" 2>/dev/null; then
+      rm "$d/stuck-on"; touch "$d/stuck"; echo "blocked:question r$n"; exit 0
+    fi
+    if [ -f "$d/stuck" ]; then
+      case " $* " in *" --for "*) echo "timed out" >&2; exit 124 ;; esac
+      echo "blocked:question r$n"; exit 0
+    fi
+    echo "finished r$n" ;;
+  *) echo "stub discobox: unsupported: $cmd $*" >&2; exit 2 ;;
+esac
+EOF
+
+# --- the scripted agent ------------------------------------------------------------
+# fake-agent <box> <message>: do the phase the message names. STUB_SCENARIO
+# picks the intake verdict; the plan phase hits a usage limit once.
+cat >"$T/bin/fake-agent" <<'EOF'
+#!/usr/bin/env bash
+set -uo pipefail
+d="$STUB_BOXES/$1"; msg=$2
+export HOME="$d/home"; set -a; . "$d/env"; set +a
+WORK="$d/src"; RUN_DIR="$HOME/feature-run"
+tr="$HOME/.claude/projects/-work/session.jsonl"; mkdir -p "$(dirname "$tr")"
+say() { jq -nc --arg t "$1" --argjson e "$2" '{type:"assistant", timestamp:"2026-12-01T10:00:00.000Z", isApiErrorMessage:$e, message:{content:[{type:"text", text:$t}]}}' >>"$tr"; }
+if [[ "$msg" == "Your usage limit has reset"* ]]; then phase=$(cat "$d/pending"); attempt=1
+elif [[ "$msg" =~ phase\ \`([a-z-]+)\`(\ \(attempt\ ([0-9]+))? ]]; then phase=${BASH_REMATCH[1]}; attempt=${BASH_REMATCH[3]:-1}
+else say "?" false; exit 0; fi
+echo "$phase:$attempt" >>"$d/phases"
+cd "$WORK"
+case $phase in
+  intake)
+    "$STUB_RS" init
+    v=${STUB_SCENARIO:-ready_to_build}
+    printf '## Verdict\n%s\n## Summary\nx\n## Acceptance criteria\n1. x\n## Open questions\n%s\n' "$v" \
+      "$([ "$v" = needs_info ] && echo '- BLOCKING: which format?' || echo None)" >"$RUN_DIR/intake.md"
+    "$STUB_RS" set feature.vcs=git "feature.run_dir=$RUN_DIR" "feature.issue_url=$FEATURE_ISSUE_URL" \
+      feature.repo=acme/widget feature.issue_number=1 "feature.intake.verdict=$v" \
+      "feature.intake.path=$RUN_DIR/intake.md" "feature.pr_mode=$FEATURE_PR_MODE"
+    [ "$v" = needs_info ] && "$STUB_RS" set "feature.stop_reason=intake:needs_info: which format?"
+    "$STUB_RS" set feature.step.intake=pass ;;
+  workspace)
+    if [ "${STUB_NEEDS_HUMAN:-}" = workspace ]; then
+      "$STUB_RS" set "feature.needs_human=Should exports be CSV or JSON?" \
+        "feature.stop_reason=needs-human: export format" feature.step.workspace=fail
+      say "stopping for a person" false; exit 0
+    fi
+    git checkout -q -b feature/1-x origin/main 2>/dev/null || git checkout -q feature/1-x
+    "$STUB_RS" set feature.base_branch=main feature.branch=feature/1-x "feature.work_dir=$WORK" \
+      "feature.verify_command=test -f feature.txt" feature.conventions=none feature.step.workspace=pass ;;
+  plan)
+    if [ ! -f "$d/limited" ]; then
+      touch "$d/limited"; echo plan >"$d/pending"
+      say "You've hit your limit · resets 3pm (UTC)" true; exit 0
+    fi
+    printf '%s\n' "## Problem" "## Acceptance criteria" "## Approach" "## Changes" "## Alternatives considered" \
+      "## Test plan" "## Security considerations" "## Risks and rollback" "## Out of scope" >"$RUN_DIR/plan.md"
+    "$STUB_RS" set "feature.plan_path=$RUN_DIR/plan.md" feature.step.plan=pass ;;
+  design-revise) echo "synthesis $attempt" >"$RUN_DIR/design-review/attempt-$attempt/synthesis.md"; "$STUB_RS" set feature.step.design-revise=pass ;;
+  implement)
+    # Attempt 1 forgets to commit; attempt 2 reads the feedback and does.
+    if [ "$attempt" -ge 2 ]; then
+      [ -s "$RUN_DIR/feedback/implement-1.txt" ] && touch "$d/read-feedback"
+      echo x >feature.txt; git add feature.txt; git commit -q -m "feat: add feature"
+    fi
+    "$STUB_RS" set feature.step.implement=pass ;;
+  code-fix) "$STUB_RS" set feature.step.code-fix=pass ;;
+  publish) "$STUB_RS" set feature.pr_url=https://github.com/acme/widget/pull/9 feature.step.publish=pass ;;
+  report) echo "report" >"$RUN_DIR/report.md"; "$STUB_RS" set "feature.report_path=$RUN_DIR/report.md" feature.step.report=pass ;;
+esac
+say "phase $phase done" false
+EOF
+
+# --- stub claude: reviewer lanes (and the judge fallback) --------------------------
+cat >"$T/bin/claude" <<'EOF'
+#!/usr/bin/env bash
+prompt=$(cat)
+case " $* " in *" --json-schema "*) printf '{"structured_output":{"answer":false},"is_error":false}'; exit 0 ;; esac
+[[ "$prompt" =~ \<feature\.run_dir\>/([a-z-]+)/attempt-\<A\>/([a-z]+)\.md ]] || { echo '{"is_error":true,"result":"no lane"}'; exit 1; }
+phase=${BASH_REMATCH[1]} lane=${BASH_REMATCH[2]}
+[[ "$prompt" =~ A\ \(the\ attempt\ number\)\ is\ ([0-9]+) ]]; a=${BASH_REMATCH[1]}
+run_dir=$(jq -r '.["feature.run_dir"]' "$HOME/feature-run/run.json")
+f="$run_dir/$phase/attempt-$a/$lane.md"; mkdir -p "$(dirname "$f")"
+finding="- [minor] nit"
+[ "$phase" = design-review ] && [ "$a" = 1 ] && [ "$lane" = security ] && finding="- [major] no authz on the new endpoint"
+printf '## Verdict\n%s\n## Findings\n%s\n## Required changes\nNone\n' \
+  "$([ "$finding" = "- [minor] nit" ] && echo approve || echo iterate)" "$finding" >"$f"
+echo '{"type":"result","is_error":false,"result":"written"}'
+EOF
+
+# --- stub Jev (curl), timeout, gh ---------------------------------------------------
+cat >"$T/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+body=$(cat)
+p=0.05; case "$body" in *'[blocker]'*|*'[major]'*|*BLOCKING*) p=0.95 ;; esac
+printf '{"answers":{"q":{"type":"noul","noul":%s}}}' "$p"
+EOF
+printf '#!/usr/bin/env bash\nshift\nexec "$@"\n' >"$T/bin/timeout"
+cat >"$T/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$STUB_BOXES/gh.log"
+case "$1 $2" in
+  "issue view") echo "${STUB_LABEL:-db:building}" ;;
+  "issue edit") ;;
+  *) echo "stub gh: unsupported: $*" >&2; exit 2 ;;
+esac
+EOF
+chmod +x "$T/bin/"*
+
+export PATH="$T/bin:$PATH" STUB_BOXES="$T/boxes" STUB_ORIGIN="$T/origin.git" STUB_RS="$RS" \
+  FACTORY_STATE="$T/state" FACTORY_ENV=/dev/null FACTORY_SLEEP=true FACTORY_NOW=1764590400 \
+  FACTORY_INSTALL_JJ=0 FEATURE_VCS=git FEATURE_VERIFY_EACH_COMMIT=1 TYPESAFE_API_KEY=test-key
+
+PASS=0 FAILED=0
+check() { # check <name> <actual> <expected>
+  if [ "$2" = "$3" ]; then PASS=$((PASS + 1)); echo "ok   $1"
+  else FAILED=$((FAILED + 1)); echo "FAIL $1: got '$2', want '$3'"; fi
+}
+st() { jq -r --arg k "$2" '.[$k] // ""' "$T/state/runs/$1/state.json"; }
+tag_of() { grep "^$2=" "$T/boxes/$1/tags" | tail -n 1 | cut -d= -f2-; }
+drive() { OUT=$(bash "$FACTORY" drive "$1" 2>&1); RC=$?; [ "${VERBOSE:-0}" = 1 ] && printf '     %s\n' "$OUT"; return 0; }
+URL=https://github.com/acme/widget/issues/1
+
+# --- a full run ----------------------------------------------------------------------
+ID=$(bash "$FACTORY" start "$URL" --pr-mode ready 2>/dev/null)
+check "start: a run is recorded" "$(st "$ID" status):$(st "$ID" phase)" "new:intake"
+touch "$T/boxes/.placeholder"
+drive "$ID"
+B=$(st "$ID" box)
+check "run: exits 0" "$RC" 0
+check "run: one box created" "$B" sbx_1
+check "run: passes" "$(st "$ID" outcome)" pass
+check "run: finished" "$(st "$ID" status)" finished
+check "run: the worker did every phase, in order" "$(tr '\n' ' ' <"$T/boxes/$B/phases")" \
+  "intake:1 workspace:1 plan:1 plan:1 design-revise:1 design-revise:2 implement:1 implement:2 code-fix:1 publish:1 report:1 "
+check "run: the box is named for the issue" "$(cat "$T/boxes/$B/name")" "feature widget#1"
+check "run: the box was created for the issue" "$(tag_of "$B" feature.issue):$(grep -c '^FEATURE_ISSUE_URL='"$URL"'$' "$T/boxes/$B/env")" "1:1"
+check "run: the worker gets GitHub for its repository and TypeSafe for its API only" \
+  "$(grep -c 'policy=.*github-worker.json,owner=acme,repo=widget' "$T/boxes/$B/binds"):$(grep -c 'TYPESAFE_API_KEY@api.typesafe.ai' "$T/boxes/$B/binds")" "1:1"
+check "limit: noticed in the transcript" "$(grep -c 'usage limit (You.ve hit your limit' "$T/state/runs/$ID/drive.log")" 1
+check "limit: told to carry on once it reset" "$(grep -c '^Your usage limit has reset' "$T/boxes/$B/inbox")" 1
+check "design review: round 1's major finding forced round 2" "$(st "$ID" attempt.design-review)" 2
+check "design review: three lanes per round" "$(ls "$T/boxes/$B/home/feature-run/design-review/attempt-1" | grep -c -E '^(architecture|testing|security)\.md$')" 3
+check "implement: the failed check spent an attempt" "$(st "$ID" attempt.implement)" 2
+check "implement: its complaint became the feedback file" \
+  "$(grep -c 'no commits ahead' "$T/boxes/$B/home/feature-run/feedback/implement-1.txt")" 1
+check "implement: attempt 2 was told to read it, and did" \
+  "$(grep -c 'feedback/implement-1.txt first' "$T/boxes/$B/inbox"):$([ -f "$T/boxes/$B/read-feedback" ] && echo read)" "1:read"
+check "code review: four lanes, one round" "$(ls "$T/boxes/$B/home/feature-run/code-review/attempt-1" | grep -c '\.md$')" 4
+check "checks: run.json records the judged verdicts" \
+  "$(jq -r '[.["feature.design_review.verdict"], .["feature.code_review.verdict"], .["feature.verify.status"]] | join(" ")' "$T/boxes/$B/home/feature-run/run.json")" \
+  "approved approved pass"
+check "report: the PR is recorded" "$(st "$ID" pr_url)" https://github.com/acme/widget/pull/9
+check "report: building swapped for done" "$(grep -c 'issue edit .* --remove-label db:building --add-label db:done' "$T/boxes/gh.log")" 1
+check "report: a passed box with a PR is archived" "$(cat "$T/boxes/$B/status"):$(tag_of "$B" feature.status)" "archived:passed"
+drive "$ID"
+check "rerun: a finished run is left alone" "$RC:$(grep -c 'already finished' <<<"$OUT")" "0:1"
+
+# --- intake stops the run ----------------------------------------------------------
+: >"$T/boxes/gh.log"
+URL2=https://github.com/acme/widget/issues/2
+ID2=$(STUB_SCENARIO=needs_info bash "$FACTORY" start "$URL2" 2>/dev/null)
+STUB_SCENARIO=needs_info drive "$ID2"
+B2=$(st "$ID2" box)
+check "gate: needs_info fails the run at the gate" "$(st "$ID2" outcome):$(st "$ID2" failed_phase)" "fail:gate"
+check "gate: the intake's stop reason is kept" "$(st "$ID2" stop_reason)" "intake:needs_info: which format?"
+check "gate: nothing after the gate ran" "$(tr '\n' ' ' <"$T/boxes/$B2/phases")" "intake:1 report:1 "
+check "gate: the report is told why" "$(grep -c 'It failed in phase gate: intake:needs_info' "$T/boxes/$B2/inbox")" 1
+check "gate: building swapped for needs-info" "$(grep -c -- '--add-label db:needs-info' "$T/boxes/gh.log")" 1
+check "gate: a failed box is stopped and kept" "$(cat "$T/boxes/$B2/status"):$(tag_of "$B2" feature.status)" "stopped:fail"
+
+# --- a rerun reuses the kept box ---------------------------------------------------
+ID3=$(bash "$FACTORY" start "$URL2" 2>/dev/null)
+echo intake >"$T/boxes/$B2/block-on"   # the worker asks a person once
+drive "$ID3"
+check "reuse: the kept box is started again" "$(st "$ID3" box):$(grep -c 'reusing box' "$T/state/runs/$ID3/drive.log")" "$B2:1"
+check "reuse: no new box" "$(ls -1d "$T/boxes"/sbx_* | wc -l | tr -d ' ')" 2
+check "reuse: the rerun passes" "$(st "$ID3" outcome)" pass
+check "blocked: logged for the person, then waited out" "$(grep -c 'waiting on a person (blocked:question)' "$T/state/runs/$ID3/drive.log")" 1
+
+# --- a manual run's labels are left alone -----------------------------------------
+: >"$T/boxes/gh.log"
+check "labels: a run without the building label" "$(STUB_LABEL=enhancement bash -c '
+  ID=$(bash "'"$FACTORY"'" start https://github.com/acme/widget/issues/3 2>/dev/null)
+  bash "'"$FACTORY"'" drive "$ID" >/dev/null 2>&1; grep -c "issue edit" "'"$T"'/boxes/gh.log"')" 0
+
+: >"$T/boxes/gh.log"
+check "labels: Gas City's gc:building is not this factory's to change" "$(STUB_LABEL=gc:building bash -c '
+  ID=$(bash "'"$FACTORY"'" start https://github.com/acme/widget/issues/4 2>/dev/null)
+  bash "'"$FACTORY"'" drive "$ID" >/dev/null 2>&1; grep -c "issue edit" "'"$T"'/boxes/gh.log"')" 0
+
+# --- a person must decide: the worker records it ------------------------------
+: >"$T/boxes/gh.log"
+ID5=$(STUB_NEEDS_HUMAN=workspace bash "$FACTORY" start https://github.com/acme/widget/issues/5 2>/dev/null)
+STUB_NEEDS_HUMAN=workspace drive "$ID5"; B5=$(st "$ID5" box)
+check "needs-human: the run stops at the phase" "$(st "$ID5" outcome):$(st "$ID5" failed_phase)" "fail:workspace"
+check "needs-human: the question is kept" "$(st "$ID5" needs_human)" "Should exports be CSV or JSON?"
+check "needs-human: the report is told to put it on the issue" "$(grep -c 'a person must decide something.*CSV or JSON' "$T/boxes/$B5/inbox")" 1
+check "needs-human: labelled needs-info" "$(grep -c -- '--add-label db:needs-info' "$T/boxes/gh.log")" 1
+check "needs-human: the box is stopped, tagged for a person" "$(cat "$T/boxes/$B5/status"):$(tag_of "$B5" feature.status)" "stopped:needs-human"
+
+# --- a person must decide: a question in the box nobody answers ---------------
+: >"$T/boxes/gh.log"
+ID6=$(bash "$FACTORY" start https://github.com/acme/widget/issues/6 2>/dev/null)
+echo plan >"$T/boxes/next-stuck-on"   # the next box made asks at plan
+drive "$ID6"; B6=$(st "$ID6" box)
+check "question: unanswered, the run stops" "$(st "$ID6" outcome):$(st "$ID6" failed_phase)" "fail:plan"
+check "question: the screen goes to the issue" "$(st "$ID6" needs_human | grep -c '^the worker asked: (screen of '"$B6"')')" 1
+check "question: the question is dismissed before the report" "$(grep -c "^send-key $B6 Escape" "$T/boxes/calls.log")" 1
+check "question: labelled needs-info" "$(grep -c -- '--add-label db:needs-info' "$T/boxes/gh.log")" 1
+check "question: the box is stopped" "$(cat "$T/boxes/$B6/status"):$(tag_of "$B6" feature.status)" "stopped:needs-human"
+
+# --- a run that prints no JSON: the box is found by its tag ---------------------
+ID7=$(bash "$FACTORY" start https://github.com/acme/widget/issues/7 2>/dev/null)
+STUB_RUN_TABLE=1 drive "$ID7"
+check "no json: the box is found by its run tag, and the run passes" "$(st "$ID7" box | grep -c '^sbx_'):$(st "$ID7" outcome)" "1:pass"
+
+# --- status --------------------------------------------------------------------------
+check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 8
+
+echo
+echo "$PASS passed, $FAILED failed"
+[ "$FAILED" -eq 0 ]

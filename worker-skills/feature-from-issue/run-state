@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# run-state: read and write the run's shared state, $HOME/feature-run/run.json.
+#
+#   run-state get KEY          print the value, or nothing
+#   run-state set KEY=VALUE... merge values (strings), atomically
+#   run-state show             print the whole file
+#   run-state init             create the run directory and an empty file
+set -euo pipefail
+
+RUN_DIR=${FEATURE_RUN_DIR:-$HOME/feature-run}
+F="$RUN_DIR/run.json"
+
+die() { echo "run-state: $*" >&2; exit 1; }
+
+case "${1:-}" in
+  init)
+    mkdir -p "$RUN_DIR"
+    [ -f "$F" ] || echo '{}' >"$F"
+    ;;
+  get)
+    [ $# -eq 2 ] || die "usage: run-state get KEY"
+    [ -f "$F" ] || exit 0
+    jq -r --arg k "$2" '.[$k] // "" | tostring' "$F"
+    ;;
+  set)
+    shift
+    [ $# -gt 0 ] || die "usage: run-state set KEY=VALUE..."
+    [ -f "$F" ] || { mkdir -p "$RUN_DIR"; echo '{}' >"$F"; }
+    args=()
+    for kv in "$@"; do
+      case "$kv" in *=*) ;; *) die "not KEY=VALUE: $kv" ;; esac
+      args+=(--arg "${kv%%=*}" "${kv#*=}")
+    done
+    tmp=$(mktemp "$RUN_DIR/.run.json.XXXXXX")
+    jq "${args[@]}" '. + $ARGS.named' "$F" >"$tmp" && mv "$tmp" "$F"
+    ;;
+  show)
+    [ -f "$F" ] && jq . "$F" || echo '{}'
+    ;;
+  *) die "usage: run-state get|set|show|init" ;;
+esac
