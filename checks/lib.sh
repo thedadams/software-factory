@@ -298,6 +298,84 @@ run_verify() {
   echo "verify passed at ${head:0:12}: $cmd"
 }
 
+# ------------------------------------------------------------------ reproduction
+#
+# The bugfix workflow's reproduction: a script, <run_dir>/repro/repro.sh,
+# run from the clone's root in a login shell. Its exit code is the answer:
+#   1     the bug is present
+#   0     the bug is absent (the expected behavior)
+#   other the script itself is broken
+# The reproduce check confirms it exits 1 on the untouched base and records
+# a hash of the repro directory. The lead keeps that hash and hands it back
+# as FEATURE_REPRO_SHA256, so the fix checks run the same reproduction, not
+# one edited until it passes.
+
+# repro_sum <dir>: one hash over every file in the directory.
+repro_sum() {
+  local sha
+  if command -v sha256sum >/dev/null 2>&1; then sha=(sha256sum); else sha=(shasum -a 256); fi
+  ( cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 "${sha[@]}" ) | "${sha[@]}" | cut -d' ' -f1
+}
+
+# vcs_require_pristine <work> <base>: the clone is exactly the base, with
+# no changes on top, so a reproduction runs against the unfixed code.
+vcs_require_pristine() {
+  local work=$1 base=$2 out want
+  if [ "$(vcs)" = jj ]; then
+    command -v jj >/dev/null 2>&1 || infra "feature.vcs is jj but jj is not on PATH"
+    out=$(jj_q "$work" log --no-graph -r @ -T 'empty' 2>&1) || fail "jj cannot read $work: $out"
+    [ "$out" = true ] || fail "the working copy in $work has changes; the reproduce phase must not change the clone (keep the reproduction in <run_dir>/repro/): $(cd "$work" && jj --no-pager --color=never diff --summary -r @ 2>&1 | head -n 10 | tr '\n' ' ')"
+    out=$(jj_q "$work" log --no-graph -r @- -T 'commit_id' 2>&1) || fail "cannot read @- in $work: $out"
+    want=$(jj_q "$work" log --no-graph -r "$base@origin" -T 'commit_id' 2>&1) || fail "cannot resolve $base@origin in $work: $want"
+    [ "$out" = "$want" ] || fail "the clone is not on $base@origin; reproduce against the unfixed base: jj new $base@origin"
+  else
+    out=$(git -C "$work" status --porcelain 2>&1) || fail "git status failed in $work: $out"
+    [ -z "$out" ] || fail "uncommitted changes in $work; the reproduce phase must not change the clone (keep the reproduction in <run_dir>/repro/): $(printf '%s' "$out" | head -n 10 | tr '\n' ' ')"
+    out=$(git -C "$work" rev-parse HEAD 2>&1) || fail "cannot read HEAD in $work: $out"
+    want=$(git -C "$work" rev-parse "origin/$base" 2>&1) || fail "cannot resolve origin/$base in $work: $want"
+    [ "$out" = "$want" ] || fail "the clone is not at origin/$base; reproduce against the unfixed base: git checkout --detach origin/$base"
+  fi
+}
+
+# run_repro <label> <present|absent>: run the reproduction and require the
+# bug to be present (the reproduce phase) or absent (the fix gates).
+run_repro() {
+  local label=$1 want=$2 work run_dir script dir sum frozen log rc
+  work=$(root_meta feature.work_dir)
+  run_dir=$(root_meta feature.run_dir)
+  [ -n "$work" ] && [ -d "$work" ] || fail "feature.work_dir is missing or not a directory: '$work'"
+  [ -n "$run_dir" ] && [ -d "$run_dir" ] || fail "feature.run_dir is missing: '$run_dir'"
+  script=$(require_file feature.repro.path) || exit
+  dir=$(dirname "$script")
+  case "$dir" in "$work"|"$work"/*) fail "the reproduction must live outside the clone, in <run_dir>/repro/, not $dir" ;; esac
+  sum=$(repro_sum "$dir") || infra "cannot hash $dir"
+  if [ "$want" = absent ]; then
+    frozen=${FEATURE_REPRO_SHA256:-$(root_meta feature.repro.sha256)}
+    [ -n "$frozen" ] || fail "no confirmed reproduction is on record; the reproduce phase records it"
+    [ "$sum" = "$frozen" ] || fail "the reproduction in $dir changed after the reproduce phase confirmed it. It is frozen: restore it exactly, and fix the code, not the reproduction"
+  fi
+  log="$run_dir/repro-$label-$(date +%Y%m%dT%H%M%S).log"
+  ( cd "$work" && bash -lc 'bash "$1"' _ "$script" ) >"$log" 2>&1
+  rc=$?
+  set_root_meta "feature.repro.last_exit=$rc" "feature.repro.last_log=$log"
+  case "$want:$rc" in
+    present:1)
+      set_root_meta "feature.repro.sha256=$sum"
+      echo "reproduced: $script exits 1 on the base (log $log)" ;;
+    absent:0)
+      echo "the bug no longer reproduces: $script exits 0 (log $log)" ;;
+    present:0)
+      echo "feature-check: the reproduction exits 0 on the unfixed base, so it does not show the bug. Make it exit 1 while the bug is present. Log: $log" >&2
+      tail -n 40 "$log" >&2; exit 1 ;;
+    absent:1)
+      echo "feature-check: the bug still reproduces: $script exits 1 on the branch tip. Fix the code until it exits 0. Log: $log" >&2
+      tail -n 40 "$log" >&2; exit 1 ;;
+    *)
+      echo "feature-check: the reproduction itself failed (exit $rc, neither 0 nor 1); it must exit 1 while the bug is present, 0 once it is fixed, and nothing else. Log: $log" >&2
+      tail -n 40 "$log" >&2; exit 1 ;;
+  esac
+}
+
 # ------------------------------------------------------------------ judging
 #
 # Unchanged: closed yes/no judgments go to TypeSafe's Jev model first, and

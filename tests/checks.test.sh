@@ -304,6 +304,87 @@ else
 fi
 
 # --- infrastructure outcome --------------------------------------------------
+# --- bugfix: intake verdicts -------------------------------------------------------
+reset_state
+set_meta feature.vcs=git; set_meta "feature.run_dir=$T/run"; set_meta "feature.intake.path=$T/run/intake.md"
+printf '## Verdict\nnot_a_bug\n## Summary\n## Acceptance criteria\n1. x\n## Open questions\nNone\n' >"$T/run/intake.md"
+set_meta feature.intake.verdict=not_a_bug
+expect 0 "bugfix intake: not_a_bug is a known verdict" intake-recorded.sh
+set_meta feature.intake.verdict=already_fixed
+expect 0 "bugfix intake: already_fixed is a known verdict" intake-recorded.sh
+
+# --- bugfix: plan ---------------------------------------------------------------------
+reset_state; set_meta "feature.plan_path=$T/run/plan.md"
+printf '%s\n' "## Bug" "## Root cause" "## Classification" "## Fix" "## Alternatives considered" \
+  "## Test plan" "## Security considerations" "## Risks and rollback" "## Out of scope" >"$T/run/plan.md"
+expect 1 "bugfix plan: no classification fails" bugfix-plan-ready.sh
+set_meta feature.fix.classification=big
+expect 1 "bugfix plan: an unknown classification fails" bugfix-plan-ready.sh
+set_meta feature.fix.classification=minimal
+expect 0 "bugfix plan: every section and a classification passes" bugfix-plan-ready.sh
+sed -i.bak '/## Root cause/d' "$T/run/plan.md"
+expect 1 "bugfix plan: a missing root cause fails" bugfix-plan-ready.sh
+
+# --- bugfix: reproduce, then fix (git) ------------------------------------------------
+# The bug: status.txt does not say "fixed". The reproduction exits 1 while
+# that is so, 0 once it is fixed.
+reset_state; make_repo; set_meta feature.vcs=git; set_meta "feature.verify_command=true"
+mkdir -p "$T/run/repro"
+printf 'grep -q fixed status.txt 2>/dev/null && exit 0\nexit 1\n' >"$T/run/repro/repro.sh"
+printf '## Steps\n## Expected\n## Actual\n## Script\n' >"$T/run/reproduction.md"
+set_meta "feature.repro.path=$T/run/repro/repro.sh"
+expect 1 "reproduce: no notes fails" repro-confirmed.sh
+set_meta "feature.repro.notes_path=$T/run/reproduction.md"
+echo fixed >"$T/work/status.txt"
+expect 1 "reproduce: a changed clone fails" repro-confirmed.sh
+rm "$T/work/status.txt"
+gcommit other "feat: other"
+expect 1 "reproduce: a clone off the base fails" repro-confirmed.sh
+git -C "$T/work" checkout -q --detach origin/main
+expect 0 "reproduce: the bug shows on the base (detached at origin/base)" repro-confirmed.sh
+git -C "$T/work" checkout -q feature/1-x; git -C "$T/work" reset -q --hard origin/main
+expect 0 "reproduce: the bug shows on the base (on the fresh branch)" repro-confirmed.sh
+expect_meta feature.repro.last_exit 1 "reproduce: exit recorded"
+SUM=$(get_meta feature.repro.sha256)
+if [ -n "$SUM" ]; then PASS=$((PASS + 1)); echo "ok   reproduce: the reproduction's hash is recorded"
+else FAILED=$((FAILED + 1)); echo "FAIL reproduce: no hash recorded"; fi
+printf 'exit 0\n' >"$T/run/repro/other.sh"; set_meta "feature.repro.path=$T/run/repro/other.sh"
+expect 1 "reproduce: a script that passes on the base fails" repro-confirmed.sh
+printf 'exit 3\n' >"$T/run/repro/other.sh"
+expect 1 "reproduce: a broken script fails" repro-confirmed.sh
+rm "$T/run/repro/other.sh"; set_meta "feature.repro.path=$T/work/repro.sh"
+echo 'exit 1' >"$T/work/repro.sh"
+expect 1 "reproduce: a script inside the clone fails" repro-confirmed.sh
+rm "$T/work/repro.sh"; set_meta "feature.repro.path=$T/run/repro/repro.sh"; set_meta "feature.repro.sha256=$SUM"
+
+gcommit README "docs: unrelated"
+expect 1 "fix: the bug still reproducing fails" verify-fix.sh
+expect_meta feature.repro.last_exit 1 "fix: the failed reproduction is recorded"
+git -C "$T/work" reset -q --hard origin/main
+echo fixed >"$T/work/status.txt"; git -C "$T/work" add status.txt
+git -C "$T/work" -c user.email=t@t -c user.name=t commit -q -m "fix: say fixed"
+expect 0 "fix: verified, and the bug no longer reproduces" verify-fix.sh
+expect_meta feature.repro.last_exit 0 "fix: the passing reproduction is recorded"
+printf 'exit 0\n' >"$T/run/repro/repro.sh"; set_meta "feature.repro.sha256="
+FEATURE_REPRO_SHA256=$SUM expect 1 "fix: an edited reproduction fails against the lead's hash" verify-fix.sh
+printf 'grep -q fixed status.txt 2>/dev/null && exit 0\nexit 1\n' >"$T/run/repro/repro.sh"
+FEATURE_REPRO_SHA256=$SUM expect 0 "fix: the restored reproduction passes again" verify-fix.sh
+echo junk >"$T/run/repro/extra.txt"
+FEATURE_REPRO_SHA256=$SUM expect 1 "fix: a file added to the reproduction fails" verify-fix.sh
+rm "$T/run/repro/extra.txt"
+EXPECT_ENV=(FEATURE_REPRO_SHA256=); set_meta "feature.repro.sha256="
+expect 1 "fix: no confirmed reproduction fails" verify-fix.sh
+EXPECT_ENV=()
+
+# --- bugfix: review rounds use the bugfix lanes -----------------------------------------
+reset_state; set_meta "feature.run_dir=$T/run"; set_meta "feature.plan_path=$T/run/plan.md"
+echo plan >"$T/run/plan.md"
+mkdir -p "$T/run/design-review/attempt-1"
+for l in rootcause testing security; do printf '## Verdict\napprove\n## Findings\n- [minor] nit\n' >"$T/run/design-review/attempt-1/$l.md"; done
+FEATURE_ATTEMPT=1 expect 0 "bugfix design review: rootcause, testing, security approve" bugfix-design-review-approved.sh
+printf '## Verdict\niterate\n## Findings\n- [major] treats the symptom\n' >"$T/run/design-review/attempt-1/rootcause.md"
+FEATURE_ATTEMPT=1 expect 1 "bugfix design review: a major root-cause finding blocks" bugfix-design-review-approved.sh
+
 rm -f "$T/run/run.json"
 expect 1 "state: no run.json fails (intake creates it)" intake-recorded.sh
 echo '{' >"$T/run/run.json"

@@ -4,7 +4,9 @@
 #   factory serve                     the loop the lead box's service runs
 #   factory poll                      one label poll, now
 #   factory start <issue-url> [--pr-mode none|draft|ready]
-#                                     start a run by hand (no labels needed)
+#                 [--workflow feature|bugfix]
+#                                     start a run by hand (no labels needed;
+#                                     the workflow defaults to feature)
 #   factory drive <run-id>            drive one run (serve starts these)
 #   factory status                    every run, and where it stands
 #   factory log <run-id>              a run's driver log
@@ -18,7 +20,7 @@ FACTORY_DIR=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=../lib/poll.sh
 . "$FACTORY_DIR/lib/poll.sh"
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 # ensure_driver <run-id>: a drive process for the run, unless one is alive.
 ensure_driver() {
@@ -84,10 +86,11 @@ cmd_drive() {
 
 cmd_status() {
   local id
-  printf '%-42s %-8s %-14s %-4s %-12s %s\n' RUN OUTCOME PHASE TRY STATUS BOX
+  printf '%-42s %-8s %-8s %-14s %-4s %-12s %s\n' RUN WORKFLOW OUTCOME PHASE TRY STATUS BOX
   for id in $(run_ids); do
     local p; p=$(rget "$id" phase)
-    printf '%-42s %-8s %-14s %-4s %-12s %s\n' "$id" "$(rget "$id" outcome | grep . || echo -)" \
+    printf '%-42s %-8s %-8s %-14s %-4s %-12s %s\n' "$id" "$(rget "$id" workflow | grep . || echo feature)" \
+      "$(rget "$id" outcome | grep . || echo -)" \
       "$p" "$(rget "$id" "attempt.$p" | grep . || echo -)" "$(rget "$id" status)" \
       "$(rget "$id" box | grep . || echo -)"
   done
@@ -98,11 +101,17 @@ case "${1:-}" in
   poll) load_credentials; mkdir -p "$RUNS_DIR"; poll_once ;;
   start)
     shift; url=${1:-}; [ -n "$url" ] || usage 1; shift
-    mode=${FEATURE_AUTO_PR_MODE:-ready}
-    [ "${1:-}" = --pr-mode ] && mode=${2:-}
+    mode=${FEATURE_AUTO_PR_MODE:-ready} workflow=feature
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --pr-mode) mode=${2:-}; shift 2 || usage 1 ;;
+        --workflow) workflow=${2:-}; shift 2 || usage 1 ;;
+        *) usage 1 ;;
+      esac
+    done
     mkdir -p "$RUNS_DIR"
     start_preflight >&2 || exit 1
-    start_run "$url" "$mode" ;;
+    start_run "$url" "$mode" "$workflow" ;;
   drive) shift; cmd_drive "$@" ;;
   status) cmd_status ;;
   log) shift; cat "$(run_dir "${1:?run id}")/drive.log" ;;

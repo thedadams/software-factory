@@ -140,17 +140,42 @@ case $phase in
       touch "$d/limited"; echo plan >"$d/pending"
       say "You've hit your limit · resets 3pm (UTC)" true; exit 0
     fi
-    printf '%s\n' "## Problem" "## Acceptance criteria" "## Approach" "## Changes" "## Alternatives considered" \
-      "## Test plan" "## Security considerations" "## Risks and rollback" "## Out of scope" >"$RUN_DIR/plan.md"
+    if [ "$FEATURE_WORKFLOW" = bugfix ]; then
+      printf '%s\n' "## Bug" "## Root cause" "## Classification" "## Fix" "## Alternatives considered" \
+        "## Test plan" "## Security considerations" "## Risks and rollback" "## Out of scope" >"$RUN_DIR/plan.md"
+      "$STUB_RS" set feature.fix.classification=minimal
+    else
+      printf '%s\n' "## Problem" "## Acceptance criteria" "## Approach" "## Changes" "## Alternatives considered" \
+        "## Test plan" "## Security considerations" "## Risks and rollback" "## Out of scope" >"$RUN_DIR/plan.md"
+    fi
     "$STUB_RS" set "feature.plan_path=$RUN_DIR/plan.md" feature.step.plan=pass ;;
-  design-revise) echo "synthesis $attempt" >"$RUN_DIR/design-review/attempt-$attempt/synthesis.md"; "$STUB_RS" set feature.step.design-revise=pass ;;
-  implement)
-    # Attempt 1 forgets to commit; attempt 2 reads the feedback and does.
+  reproduce)
+    # The bug: feature.txt is missing. Attempt 1 writes a reproduction that
+    # does not show it; attempt 2 reads the feedback and gets it right.
+    mkdir -p "$RUN_DIR/repro"
     if [ "$attempt" -ge 2 ]; then
+      [ -s "$RUN_DIR/feedback/reproduce-1.txt" ] && touch "$d/read-repro-feedback"
+      printf 'test -f feature.txt && exit 0\nexit 1\n' >"$RUN_DIR/repro/repro.sh"
+    else
+      printf 'exit 0\n' >"$RUN_DIR/repro/repro.sh"
+    fi
+    printf '## Steps\n## Expected\n## Actual\n## Script\n' >"$RUN_DIR/reproduction.md"
+    "$STUB_RS" set "feature.repro.path=$RUN_DIR/repro/repro.sh" \
+      "feature.repro.notes_path=$RUN_DIR/reproduction.md" feature.step.reproduce=pass ;;
+  design-revise) echo "synthesis $attempt" >"$RUN_DIR/design-review/attempt-$attempt/synthesis.md"; "$STUB_RS" set feature.step.design-revise=pass ;;
+  implement|fix)
+    # Attempt 1 forgets to commit; attempt 2 reads the feedback and does.
+    # STUB_TAMPER=1: the fix's attempt 1 commits, but also rewrites the
+    # frozen reproduction to pass; attempt 2 puts it back.
+    if [ "$phase" = fix ] && [ "${STUB_TAMPER:-0}" = 1 ]; then
+      if [ "$attempt" = 1 ]; then cp "$RUN_DIR/repro/repro.sh" "$d/repro.orig"; printf 'exit 0\n' >"$RUN_DIR/repro/repro.sh"
+      else cp "$d/repro.orig" "$RUN_DIR/repro/repro.sh"; fi
+    fi
+    if [ "$attempt" -ge 2 ] || [ "${STUB_TAMPER:-0}" = 1 ]; then
       [ -s "$RUN_DIR/feedback/implement-1.txt" ] && touch "$d/read-feedback"
       echo x >feature.txt; git add feature.txt; git commit -q -m "feat: add feature"
     fi
-    "$STUB_RS" set feature.step.implement=pass ;;
+    "$STUB_RS" set "feature.step.$phase=pass" ;;
   code-fix) "$STUB_RS" set feature.step.code-fix=pass ;;
   publish) "$STUB_RS" set feature.pr_url=https://github.com/acme/widget/pull/9 feature.step.publish=pass ;;
   report) echo "report" >"$RUN_DIR/report.md"; "$STUB_RS" set "feature.report_path=$RUN_DIR/report.md" feature.step.report=pass ;;
@@ -207,6 +232,8 @@ st() { jq -r --arg k "$2" '.[$k] // ""' "$T/state/runs/$1/state.json"; }
 tag_of() { grep "^$2=" "$T/boxes/$1/tags" | tail -n 1 | cut -d= -f2-; }
 drive() { OUT=$(bash "$FACTORY" drive "$1" 2>&1); RC=$?; [ "${VERBOSE:-0}" = 1 ] && printf '     %s\n' "$OUT"; return 0; }
 URL=https://github.com/acme/widget/issues/1
+# reviews <dir> <lane>...: how many of the lanes wrote a review there.
+reviews() { local d=$1 n=0 l; shift; for l in "$@"; do [ -f "$d/$l.md" ] && n=$((n + 1)); done; echo "$n"; }
 
 # --- a full run ----------------------------------------------------------------------
 ID=$(bash "$FACTORY" start "$URL" --pr-mode ready 2>/dev/null)
@@ -302,8 +329,42 @@ ID7=$(bash "$FACTORY" start https://github.com/acme/widget/issues/7 2>/dev/null)
 STUB_RUN_TABLE=1 drive "$ID7"
 check "no json: the box is found by its run tag, and the run passes" "$(st "$ID7" box | grep -c '^sbx_'):$(st "$ID7" outcome)" "1:pass"
 
+# --- a bugfix run ----------------------------------------------------------------------
+: >"$T/boxes/gh.log"
+BURL=https://github.com/acme/widget/issues/8
+BID=$(bash "$FACTORY" start "$BURL" --workflow bugfix 2>/dev/null)
+drive "$BID"; BB=$(st "$BID" box)
+check "bugfix: passes" "$(st "$BID" outcome)" pass
+check "bugfix: the worker did every bugfix phase, in order" "$(tr '\n' ' ' <"$T/boxes/$BB/phases")" \
+  "intake:1 workspace:1 reproduce:1 reproduce:2 plan:1 plan:1 design-revise:1 design-revise:2 fix:1 fix:2 code-fix:1 publish:1 report:1 "
+check "bugfix: every phase used the bugfix skill" \
+  "$(grep -c 'Use the bugfix-from-issue skill' "$T/boxes/$BB/inbox"):$(grep -c 'feature-from-issue' "$T/boxes/$BB/inbox")" "12:0"
+check "bugfix: the box is named and tagged for the workflow" \
+  "$(cat "$T/boxes/$BB/name"):$(tag_of "$BB" feature.workflow):$(grep -c '^FEATURE_WORKFLOW=bugfix$' "$T/boxes/$BB/env")" "bugfix widget#8:bugfix:1"
+check "bugfix: a reproduction that does not show the bug spent an attempt" \
+  "$(grep -c 'exits 0 on the unfixed base' "$T/boxes/$BB/home/feature-run/feedback/reproduce-1.txt"):$([ -f "$T/boxes/$BB/read-repro-feedback" ] && echo read)" "1:read"
+check "bugfix: the lead keeps the confirmed reproduction's hash" \
+  "$(st "$BID" repro_sha256)" "$(jq -r '.["feature.repro.sha256"]' "$T/boxes/$BB/home/feature-run/run.json")"
+check "bugfix: the fix check saw the bug gone" "$(jq -r '.["feature.repro.last_exit"]' "$T/boxes/$BB/home/feature-run/run.json")" 0
+check "bugfix: the bugfix reviewers ran" \
+  "$(reviews "$T/boxes/$BB/home/feature-run/design-review/attempt-1" rootcause testing security):$(reviews "$T/boxes/$BB/home/feature-run/code-review/attempt-1" correctness scope tests security)" "3:4"
+check "bugfix: building swapped for done" "$(grep -c -- '--add-label db:done' "$T/boxes/gh.log")" 1
+
+# --- a bugfix run whose fix edits the frozen reproduction ------------------------
+BID2=$(bash "$FACTORY" start https://github.com/acme/widget/issues/9 --workflow bugfix 2>/dev/null)
+STUB_TAMPER=1 drive "$BID2"; BB2=$(st "$BID2" box)
+check "tamper: an edited reproduction is refused" \
+  "$(grep -c 'changed after the reproduce phase confirmed it' "$T/boxes/$BB2/home/feature-run/feedback/fix-1.txt")" 1
+check "tamper: restored, the run passes" "$(st "$BID2" outcome)" pass
+
+# --- a bugfix run never reuses a feature run's box --------------------------------
+BID3=$(bash "$FACTORY" start https://github.com/acme/widget/issues/5 --workflow bugfix 2>/dev/null)
+drive "$BID3"
+check "bugfix: a kept feature box for the same issue is not reused" "$(st "$BID3" box | grep -vxc "$B5")" 1
+
 # --- status --------------------------------------------------------------------------
-check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 8
+check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 11
+check "status: shows each run's workflow" "$(bash "$FACTORY" status | grep -c ' bugfix ')" 3
 
 echo
 echo "$PASS passed, $FAILED failed"

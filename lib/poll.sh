@@ -11,6 +11,10 @@
 #   <p>:needs-info run stopped at intake  (the driver's report)
 #   <p>:failed     run failed, or it could not be started
 #
+# The issue's other labels pick the workflow: one that also carries the bug
+# label (FEATURE_AUTO_BUG_LABEL, default "bug") runs the bugfix workflow;
+# any other runs the feature workflow.
+#
 # An issue whose build label was last added by someone not on the allowlist
 # is left alone: no run, no label change. The poll skips it every time
 # until an allowlisted user adds the label again.
@@ -21,7 +25,8 @@
 # lead itself.
 #
 # Settings (factory.env): FEATURE_AUTO_REPOS, FEATURE_AUTO_ALLOW,
-# FEATURE_AUTO_MAX_ACTIVE, FEATURE_AUTO_PR_MODE, FEATURE_AUTO_LABEL_PREFIX.
+# FEATURE_AUTO_MAX_ACTIVE, FEATURE_AUTO_PR_MODE, FEATURE_AUTO_LABEL_PREFIX,
+# FEATURE_AUTO_BUG_LABEL.
 
 poll_once() {
   local PREFIX=${FEATURE_AUTO_LABEL_PREFIX:-db}
@@ -29,11 +34,12 @@ poll_once() {
   local ALLOW=${FEATURE_AUTO_ALLOW:-}
   local MAX_ACTIVE=${FEATURE_AUTO_MAX_ACTIVE:-3}
   local PR_MODE=${FEATURE_AUTO_PR_MODE:-ready}
+  local BUG_LABEL=${FEATURE_AUTO_BUG_LABEL-bug}
   local MAX_LAUNCH_FAILURES=3
   local STATE="$FACTORY_STATE/poll"
   local L_BUILD="$PREFIX:build" L_BUILDING="$PREFIX:building" L_FAILED="$PREFIX:failed"
   local LOG_FILE="$STATE/poll.log" LOG_TAG=poll
-  local repo active=0 launched=0 n candidates num url who out repos=()
+  local repo active=0 launched=0 n candidates num url workflow who out bug_json list_jq repos=()
 
   [[ "$PREFIX" =~ ^[A-Za-z0-9._-]+$ ]] || { log "error: FEATURE_AUTO_LABEL_PREFIX must match [A-Za-z0-9._-]+"; return 1; }
   [[ "$MAX_ACTIVE" =~ ^[0-9]+$ ]] || { log "error: FEATURE_AUTO_MAX_ACTIVE must be a number"; return 1; }
@@ -96,6 +102,13 @@ EOF
   }
 
   IFS=',' read -r -a repos <<<"${REPOS// /}"
+  # Each candidate as "<number> <url> <workflow>". gh's --jq takes no
+  # --arg, so the bug label goes in as a jq string literal; empty matches
+  # nothing.
+  bug_json=$(jq -n --arg l "$BUG_LABEL" '$l') || return 1
+  # shellcheck disable=SC2016 # $bug is jq's variable, not the shell's
+  list_jq="$bug_json as \$bug | sort_by(.number) | .[]"'
+    | "\(.number) \(.url) \(if $bug != "" and any(.labels[]; .name == $bug) then "bugfix" else "feature" end)"'
 
   # Capacity: the building label is the count of runs in flight.
   for repo in "${repos[@]}"; do
@@ -108,12 +121,12 @@ EOF
   for repo in "${repos[@]}"; do
     [ -n "$repo" ] || continue
     candidates=$(gh issue list --repo "$repo" --label "$L_BUILD" --state open --limit 50 \
-      --json number,url --jq 'sort_by(.number) | .[] | "\(.number) \(.url)"') \
+      --json number,url,labels --jq "$list_jq") \
       || { log "error: $repo: cannot list $L_BUILD issues"; return 1; }
     [ -n "$candidates" ] || continue
     _ensure_labels "$repo" || { log "error: $repo: cannot create workflow labels"; return 1; }
 
-    while read -r num url <&3; do
+    while read -r num url workflow <&3; do
       who=$(_labeller "$repo" "$num") || { log "$repo#$num: cannot read issue events; will retry"; continue; }
       if [ -z "$who" ] || ! _allowed "$who"; then
         log "$repo#$num: label added by '${who:-unknown}', who is not allowed; skipped"
@@ -131,10 +144,10 @@ EOF
       fi
       # Claim before starting, so an overlapping poll cannot start it twice.
       _swap "$repo" "$num" "$L_BUILD" "$L_BUILDING" || { log "$repo#$num: cannot claim; will retry"; continue; }
-      if out=$(start_run "$url" "$PR_MODE" 2>&1); then
+      if out=$(start_run "$url" "$PR_MODE" "$workflow" 2>&1); then
         rm -f "$(_failures_file "$repo" "$num")"
         active=$((active + 1)); launched=$((launched + 1))
-        log "$repo#$num: started by $who: run $(tail -n 1 <<<"$out")"
+        log "$repo#$num: $workflow run started by $who: run $(tail -n 1 <<<"$out")"
       else
         _launch_failed "$repo" "$num" "$L_BUILDING" "start" "$out"
       fi
@@ -152,14 +165,15 @@ start_preflight() {
   "${DISCOBOX:-discobox}" ls -q >/dev/null 2>&1 || { echo "the discobox API refuses this box (was it started with --discobox-api?)"; return 1; }
 }
 
-# start_run <issue-url> <pr-mode>: record a new run; `serve` drives it.
-# Prints the run id.
+# start_run <issue-url> <pr-mode> [feature|bugfix]: record a new run;
+# `serve` drives it. Prints the run id.
 start_run() {
-  local url=$1 pr_mode=$2 owner name num id existing
+  local url=$1 pr_mode=$2 workflow=${3:-feature} owner name num id existing
   [[ "$url" =~ ^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/([0-9]+)$ ]] \
     || { echo "not a GitHub issue URL: $url" >&2; return 1; }
   owner=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]} num=${BASH_REMATCH[3]}
   case "$pr_mode" in none|draft|ready) ;; *) echo "pr mode must be none, draft, or ready" >&2; return 1 ;; esac
+  case "$workflow" in feature|bugfix) ;; *) echo "workflow must be feature or bugfix" >&2; return 1 ;; esac
   if existing=$(active_run_for "$owner/$name" "$num"); then
     echo "$owner/$name#$num is already running as $existing" >&2; return 1
   fi
@@ -174,7 +188,7 @@ start_run() {
     [ -e "$(run_dir "$id")" ] || return 1
     n=$((n + 1)); id="$base-$n"
   done
-  rset "$id" "id=$id" "url=$url" "repo=$owner/$name" "issue=$num" "pr_mode=$pr_mode" \
+  rset "$id" "id=$id" "url=$url" "repo=$owner/$name" "issue=$num" "pr_mode=$pr_mode" "workflow=$workflow" \
     status=new phase=intake "created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
   printf '%s\n' "$id"
 }

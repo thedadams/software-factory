@@ -8,7 +8,7 @@ load_root
 # Intake is done when it recorded a known verdict and wrote intake.md.
 verdict=$(root_meta feature.intake.verdict)
 case "$verdict" in
-  ready_to_build|needs_info|not_a_feature|duplicate|already_implemented|too_large|security_sensitive|wrong_repo|missing_label|closed) ;;
+  ready_to_build|needs_info|not_a_feature|not_a_bug|duplicate|already_implemented|already_fixed|too_large|security_sensitive|wrong_repo|missing_label|closed) ;;
   "") fail "feature.intake.verdict is not recorded in $RUN_STATE" ;;
   *) fail "unknown feature.intake.verdict '$verdict'" ;;
 esac
@@ -25,7 +25,7 @@ require_headings "$intake" "Verdict" "Summary" "Acceptance criteria" "Open quest
 if [ "$verdict" = ready_to_build ]; then
   state=$(judge_state "intake=$intake") || fail "cannot read $intake"
   read -r blocked by p <<<"$(judge_noul \
-    "This is a feature intake marked ready to build. Decide whether its Open questions section still holds questions that must be answered before anyone could build it without guessing." \
+    "This is an issue intake (a feature to build or a bug to fix) marked ready to build. Decide whether its Open questions section still holds questions that must be answered before anyone could build it without guessing." \
     "Open questions lists at least one unanswered question about required behavior, scope, or acceptance." \
     "Open questions is None, or lists only nice-to-know items that do not block building." \
     "$state")"

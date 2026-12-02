@@ -10,6 +10,17 @@ intake -> gate -> workspace -> plan -> design review loop
 -> implement (verified) -> code review loop -> publish -> report (always)
 ```
 
+The second is `bugfix-from-issue`, for issues that also carry the `bug`
+label. It reproduces the bug, fixes it with the smallest change that works
+(unless the bug comes from a design flaw, which it then fixes), adds a
+regression test, and proves the reproduction no longer shows the bug. See
+[The bugfix workflow](#the-bugfix-workflow).
+
+```
+intake -> gate -> workspace -> reproduce -> plan (root cause) -> design review loop
+-> fix (verified, bug gone) -> code review loop -> publish -> report (always)
+```
+
 The lead is a script, not an agent. It types each phase into the worker's
 Claude session (`discobox send`), waits for the turn to end (`discobox
 wait`), and then runs that phase's check script inside the box (`discobox
@@ -30,7 +41,8 @@ Nothing here has been started yet. See [Starting it](#starting-it).
 | `lib/box.sh` | Every discobox call, in one place | gc sessions, nudges |
 | `checks/` | The check gates, run inside the worker box | `checks/` (beads replaced by `run.json`) |
 | `worker-skills/feature-from-issue/` | The worker's skill: one file per phase | `prompts/*.md` |
-| `reviewers/` | The seven reviewer lanes, run as fresh headless sessions | `prompts/dr-*.md`, `prompts/cr-*.md` |
+| `worker-skills/bugfix-from-issue/` | The bugfix worker's skill, made from the feature skill | |
+| `reviewers/` | The reviewer lanes, run as fresh headless sessions: seven for features, five more (`bugfix-*`) for bug fixes, which share the two security lanes | `prompts/dr-*.md`, `prompts/cr-*.md` |
 | `roles/` | GitHub credential policies for the lead and the workers | (none: Gas City used your own `gh` login) |
 | `.discobox/services/10-factory.sh` | Starts `bin/factory serve` at the lead box's boot | the gc supervisor |
 | `factory.env` | Every setting | the order env tables, `feature-from-issue.env` |
@@ -41,7 +53,8 @@ Nothing here has been started yet. See [Starting it](#starting-it).
 
 1. **Poll.** Every 15 minutes the lead lists `db:build` issues in
    `FEATURE_AUTO_REPOS`. An allowlisted labeller's issue is swapped to
-   `db:building` and recorded as a run, up to `FEATURE_AUTO_MAX_ACTIVE` (3)
+   `db:building` and recorded as a run (a bugfix run when the issue also
+   carries `FEATURE_AUTO_BUG_LABEL`, `bug`; a feature run otherwise), up to `FEATURE_AUTO_MAX_ACTIVE` (3)
    runs in flight. An issue whose label was added by anyone else is left
    alone: no run and no label change. The rest is unchanged from Gas City
    except the prefix: `db:` instead of `gc:`.
@@ -92,6 +105,41 @@ Nothing here has been started yet. See [Starting it](#starting-it).
 
    No worker box is left running once its run is done, whether it
    finished, failed, or stopped to ask a person.
+
+## The bugfix workflow
+
+An issue labelled `db:build` (by an allowlisted user) and `bug` runs
+`bugfix-from-issue` instead. Its driver, boxes, labels, limits, questions
+and report are the feature workflow's. The phases that differ:
+
+| Phase | Attempts | Check | What it does |
+|---|---|---|---|
+| intake | 3 | `intake-recorded` | Is this a bug that can be fixed now? Verdicts add `not_a_bug` and `already_fixed`. |
+| reproduce | 3 | `repro-confirmed` | Writes `repro/repro.sh` in the run directory: exit 1 while the bug is present, 0 once fixed. The check runs it on the untouched base and requires 1. |
+| plan | 3 | `bugfix-plan-ready` | The root cause, and the classification: `minimal` (the default) or `design_flaw`, argued with evidence. |
+| design review | 4 rounds | `bugfix-design-review-approved` | Lanes: `rootcause` (right cause, right size of fix), `testing` (regression test), `security`. |
+| fix | 3 | `verify-fix` | The fix and a regression test in the repo's suite. The check runs verify, then the reproduction, which must now exit 0. |
+| code review | 4 rounds | `bugfix-code-review-approved` | Lanes: `correctness`, `scope` (every line the bug does not need is a finding, unless it is a design flaw being fixed), `tests`, `security`. The check also reruns verify and the reproduction. |
+
+**The rule of the fix.** The fix is the simplest change possible, touching
+as few lines and files as it needs. The one exception is a bug caused by a
+design flaw or an architectural problem: then fixing the flaw is the point,
+and the change may be as large as the flaw needs. The plan classifies it,
+the `rootcause` lane checks the classification, and the `scope` lane holds
+the code to it.
+
+**The reproduction is frozen.** When `repro-confirmed` passes, the lead
+keeps a hash of the run's `repro/` directory in its own `state.json`, out
+of the worker's reach, and hands it to every later check. A reproduction
+edited after that fails the check, so the bug has to be fixed in the code,
+not in the test of it. If the worker cannot reproduce the bug, it stops for
+a person and the issue gets `db:needs-info`.
+
+Its boxes are tagged `feature.workflow=bugfix` and named `bugfix <repo>#<n>`.
+A rerun reuses a kept box of the same workflow only. The run state keeps
+the `feature.*` key names, so both workflows share the checks' library.
+Both workflows also share the sticky issue comment. Start one by hand with
+`bin/factory start <url> --workflow bugfix`.
 
 ### What the lead handles that Gas City needed extra parts for
 
@@ -184,6 +232,7 @@ discobox exec software-factory -- bin/factory log <run-id>  # one run's driver l
 discobox ls --tag feature.run                              # the worker boxes
 discobox capture <box>                                     # what a worker shows
 discobox exec software-factory -- bin/factory start https://github.com/libarrie/libarrie/issues/12
+discobox exec software-factory -- bin/factory start https://github.com/libarrie/libarrie/issues/13 --workflow bugfix
 ```
 
 ## Settings
@@ -195,6 +244,7 @@ environment wins.
 |---|---|---|
 | `FEATURE_AUTO_REPOS` | `libarrie/libarrie` | `FEATURE_AUTO_RIGS` (rig names) |
 | `FEATURE_AUTO_ALLOW`, `_MAX_ACTIVE`, `_PR_MODE` | `thedadams`, `3`, `ready` | unchanged |
+| `FEATURE_AUTO_BUG_LABEL` | `bug` | new: an issue with this label too runs the bugfix workflow; empty means always the feature workflow |
 | `FEATURE_AUTO_LABEL_PREFIX` | `db` | was `gc`: separate labels, so the two factories never take each other's issues |
 | `FACTORY_POLL_INTERVAL` | `900` | the order's `interval = "15m"` |
 | `FEATURE_VERIFY_COMMAND`, `FEATURE_BASE_BRANCH`, `FEATURE_REQUIRED_LABELS`, `FEATURE_ISSUE_COMMENTS`, `FEATURE_VCS` | empty, empty, empty, `true`, `auto` | the formula's vars |
@@ -255,3 +305,6 @@ What `drive.test.sh` exercises:
   taken to the issue with the box stopped; a worker that records a decision
   for a person.
 - **Labels:** a manual run whose labels are left alone.
+- **Bug fixes:** a full bugfix run, including a reproduction that doesn't
+  show the bug at first; a fix that edits the frozen reproduction; a bugfix
+  run that doesn't reuse a feature run's kept box.

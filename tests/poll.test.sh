@@ -31,7 +31,8 @@ case "$1 $2" in
   "issue list")
     repo=$(opt repo "$@"); label=$(opt label "$@")
     [ "${STUB_GH_LIST_FAIL:-0}" = 1 ] && exit 1
-    jq -c --arg l "$label" '[.issues[] | select(.state == "open" and (.labels | index($l)))]' "$(db "$repo")" \
+    # gh lists labels as objects with a name.
+    jq -c --arg l "$label" '[.issues[] | select(.state == "open" and (.labels | index($l))) | .labels |= map({name: .})]' "$(db "$repo")" \
       | jq -r "$(jqarg "$@")" ;;
   "issue edit")
     num=$3; repo=$(opt repo "$@"); rm_l=$(opt remove-label "$@"); add_l=$(opt add-label "$@")
@@ -122,6 +123,22 @@ FEATURE_AUTO_ALLOW="" run
 check "allowlist: empty allowlist starts nothing" "$(runs)" 0
 check "allowlist: empty allowlist leaves labels alone" "$(labels_of 10)" "db:build"
 
+# --- workflow: the bug label picks bugfix ------------------------------------------
+reset; issue 40 thedadams db:build bug; issue 41 thedadams db:build enhancement
+run
+check "workflow: a bug runs the bugfix workflow" "$(run_of libarrie/libarrie 40 | jq -r .workflow)" bugfix
+check "workflow: anything else runs the feature workflow" "$(run_of libarrie/libarrie 41 | jq -r .workflow)" feature
+check "workflow: logged" "$(grep -c 'libarrie/libarrie#40: bugfix run started by thedadams' "$T/state/poll/poll.log")" 1
+reset; issue 42 thedadams db:build defect
+FEATURE_AUTO_BUG_LABEL=defect run
+check "workflow: the bug label is configurable" "$(run_of libarrie/libarrie 42 | jq -r .workflow)" bugfix
+reset; issue 43 thedadams db:build bug
+FEATURE_AUTO_BUG_LABEL="" run
+check "workflow: an empty bug label means always feature" "$(run_of libarrie/libarrie 43 | jq -r .workflow)" feature
+reset; issue 44 mallory db:build bug
+run
+check "workflow: an outsider's bug is still left alone" "$(runs):$(labels_of 44)" "0:db:build,bug"
+
 # --- capacity ------------------------------------------------------------------------
 reset
 issue 1 thedadams db:building; issue 2 thedadams db:building
@@ -180,9 +197,13 @@ check "log: decisions are written to poll.log" "$(grep -c 'error: libarrie/libar
 # --- starting by hand ------------------------------------------------------------------
 reset
 OUT=$(bash "$FACTORY" start https://github.com/acme/other/issues/5 --pr-mode none 2>&1); RC=$?
-check "manual: start records a run" "$RC:$(runs):$(run_of acme/other 5 | jq -r .pr_mode)" "0:1:none"
+check "manual: start records a run" "$RC:$(runs):$(run_of acme/other 5 | jq -r '.pr_mode + " " + .workflow')" "0:1:none feature"
 OUT=$(bash "$FACTORY" start https://github.com/acme/other/issues/5 2>&1); RC=$?
 check "manual: a second run for a running issue is refused" "$RC:$(runs)" "1:1"
+OUT=$(bash "$FACTORY" start https://github.com/acme/other/issues/6 --workflow bugfix --pr-mode draft 2>&1); RC=$?
+check "manual: --workflow bugfix" "$RC:$(run_of acme/other 6 | jq -r '.pr_mode + " " + .workflow')" "0:draft bugfix"
+OUT=$(bash "$FACTORY" start https://github.com/acme/other/issues/7 --workflow chores 2>&1); RC=$?
+check "manual: an unknown workflow is refused" "$RC:$(run_of acme/other 7 | wc -c | tr -d ' ')" "1:0"
 OUT=$(bash "$FACTORY" start https://example.com/x 2>&1); RC=$?
 check "manual: not an issue URL is refused" "$RC" 1
 

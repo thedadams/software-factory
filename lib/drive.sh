@@ -1,9 +1,15 @@
 # shellcheck shell=bash
 # The run driver: what Gas City's formula engine did for feature-from-issue
-# (my-city/formulas/feature-from-issue.toml), one worker box per run.
+# (my-city/formulas/feature-from-issue.toml), one worker box per run. A run
+# follows one of two workflows, recorded in its state as `workflow`:
 #
-#   intake -> gate -> workspace -> plan -> design review loop
-#   -> implement (verified) -> code review loop -> publish -> report (always)
+#   feature: intake -> gate -> workspace -> plan -> design review loop
+#            -> implement (verified) -> code review loop -> publish
+#            -> report (always)
+#   bugfix:  intake -> gate -> workspace -> reproduce (the bug shows)
+#            -> plan (root cause) -> design review loop
+#            -> fix (verified, the bug no longer shows) -> code review loop
+#            -> publish -> report (always)
 #
 # Each phase is a turn of the worker's Claude session (typed in with
 # `discobox send`, awaited with `discobox wait`), then a check script the
@@ -25,7 +31,7 @@
 . "$FACTORY_DIR/lib/limits.sh"
 
 # name kind max-attempts check
-PHASE_TABLE="
+FEATURE_PHASES="
 intake        agent  3 intake-recorded
 gate          gate   1 gate-open
 workspace     agent  2 workspace-ready
@@ -35,14 +41,45 @@ implement     agent  3 verify-build
 code-review   review 4 code-review-approved
 publish       agent  2 publish-recorded
 "
+BUGFIX_PHASES="
+intake        agent  3 intake-recorded
+gate          gate   1 gate-open
+workspace     agent  2 workspace-ready
+reproduce     agent  3 repro-confirmed
+plan          agent  3 bugfix-plan-ready
+design-review review 4 bugfix-design-review-approved
+fix           agent  3 verify-fix
+code-review   review 4 bugfix-code-review-approved
+publish       agent  2 publish-recorded
+"
+
+# use_workflow <feature|bugfix>: pick the run's phases, worker skill and
+# reviewers.
+use_workflow() {
+  WORKFLOW=$1
+  case $WORKFLOW in
+    feature) PHASE_TABLE=$FEATURE_PHASES SKILL=feature-from-issue ;;
+    bugfix) PHASE_TABLE=$BUGFIX_PHASES SKILL=bugfix-from-issue ;;
+    *) return 1 ;;
+  esac
+}
+use_workflow feature
 
 phase_field() { awk -v p="$1" -v f="$2" '$1 == p { print $f }' <<<"$PHASE_TABLE"; }
 phase_names() { awk 'NF { print $1 }' <<<"$PHASE_TABLE"; }
 
-# The review phases: their lanes (reviewers/<prefix>-<lane>.md) and the
-# worker phase that revises or fixes after each round.
-review_lanes() { case $1 in design-review) echo "architecture testing security" ;; code-review) echo "correctness design tests security" ;; esac; }
-review_prefix() { case $1 in design-review) echo design ;; code-review) echo code ;; esac; }
+# The review phases: their reviewers (reviewers/<name>.md, each writing
+# <phase>/attempt-<A>/<lane>.md, where the lane is the name's last word),
+# and the worker phase that revises or fixes after each round. The security
+# reviewers serve both workflows.
+review_lanes() {
+  case $WORKFLOW:$1 in
+    feature:design-review) echo "design-architecture design-testing design-security" ;;
+    feature:code-review) echo "code-correctness code-design code-tests code-security" ;;
+    bugfix:design-review) echo "bugfix-design-rootcause bugfix-design-testing design-security" ;;
+    bugfix:code-review) echo "bugfix-code-correctness bugfix-code-scope bugfix-code-tests code-security" ;;
+  esac
+}
 review_fix() { case $1 in design-review) echo design-revise ;; code-review) echo code-fix ;; esac; }
 
 now() { printf '%s' "${FACTORY_NOW:-$(date +%s)}"; }
@@ -72,13 +109,13 @@ ensure_box() {
   BOX=$(rget "$RUN" box)
   if [ -z "$BOX" ]; then
     repo=$(rget "$RUN" repo) num=$(rget "$RUN" issue) url=$(rget "$RUN" url) pr_mode=$(rget "$RUN" pr_mode)
-    BOX=$(box_find "$repo" "$num")
+    BOX=$(box_find "$repo" "$num" "$WORKFLOW")
     if [ -n "$BOX" ]; then
       log "reusing box $BOX from an earlier run of $repo#$num"
       box_start "$BOX" || { fail_run start "cannot start kept box $BOX"; return 1; }
       box_tag "$BOX" "feature.run_id=$RUN" feature.phase=starting feature.status=running
     else
-      out=$(box_create "$RUN" "$repo" "$num" "$url" "$pr_mode" 2>&1) \
+      out=$(box_create "$RUN" "$repo" "$num" "$url" "$pr_mode" "$WORKFLOW" 2>&1) \
         || { fail_run start "cannot create the worker box: $(tail -n 1 <<<"$out")"; return 1; }
       BOX=$out
       log "created box $BOX (discobox:///$BOX) for $url"
@@ -181,7 +218,7 @@ send_phase() {
   local phase=$1 attempt=$2 max=$3 extra=${4:-} msg
   [ "$(rget "$RUN" sent)" = "$phase:$attempt" ] && return 0
   wstate_set "$BOX" "feature.step.$phase=" >/dev/null 2>&1
-  msg="Use the feature-from-issue skill, phase \`$phase\` (attempt $attempt of $max)."
+  msg="Use the $SKILL skill, phase \`$phase\` (attempt $attempt of $max)."
   [ "$attempt" -gt 1 ] && msg="$msg The check rejected the previous attempt: read \$HOME/feature-run/feedback/$phase-$((attempt - 1)).txt first."
   [ -n "$extra" ] && msg="$msg $extra"
   box_send "$BOX" "$msg" || return 1
@@ -197,7 +234,8 @@ check_phase() {
   local phase=$1 check=$2 attempt=$3 rd out err rc tries=0
   rd=$(run_dir "$RUN"); out="$rd/check-$phase-$attempt.out"; err="$rd/check-$phase-$attempt.err"
   while :; do
-    run_check "$BOX" "$check" "$phase" "$attempt" "$out" "$err"; rc=$?
+    FEATURE_REPRO_SHA256=$(rget "$RUN" repro_sha256) \
+      run_check "$BOX" "$check" "$phase" "$attempt" "$out" "$err"; rc=$?
     case $rc in
       0|1) break ;;
       124) echo "feature-check: the check timed out after ${FACTORY_CHECK_TIMEOUT:-1800}s" >>"$err"; rc=1; break ;;
@@ -247,7 +285,11 @@ run_agent_phase() {
     fi
     check_phase "$phase" "$check" "$attempt"; rc=$?
     case $rc in
-      0) rset "$RUN" sent=; log "$phase passed (attempt $attempt)"; return 0 ;;
+      0) rset "$RUN" sent=; log "$phase passed (attempt $attempt)"
+         # The confirmed reproduction is frozen: the lead keeps its hash,
+         # out of the worker's reach, for the fix gates.
+         [ "$phase" = reproduce ] && rset "$RUN" "repro_sha256=$(wstate_get "$BOX" feature.repro.sha256)"
+         return 0 ;;
       1) log "$phase: check failed (attempt $attempt of $max): $CHECK_REASON"
          attempt=$((attempt + 1)); rset "$RUN" sent= ;;
       *) fail_run "$phase" "the $check check could not run: $CHECK_REASON"; return 1 ;;
@@ -261,15 +303,16 @@ run_agent_phase() {
 # each a fresh headless session. A lane stopped by a usage limit waits for
 # the reset; one that fails otherwise is retried twice. Sets LANE_ERR.
 run_lanes() {
-  local phase=$1 attempt=$2 lane prefix rd pids=() failed=()
-  prefix=$(review_prefix "$phase"); rd=$(run_dir "$RUN")
-  for lane in $(review_lanes "$phase"); do
+  local phase=$1 attempt=$2 reviewer lane rd pids=() failed=()
+  rd=$(run_dir "$RUN")
+  for reviewer in $(review_lanes "$phase"); do
+    lane=${reviewer##*-}
     (
       tries=0
       while :; do
         lane_done "$BOX" "$phase" "$attempt" "$lane" && exit 0
         out="$rd/lane-$phase-$attempt-$lane.json"
-        run_lane "$BOX" "$FACTORY_DIR/reviewers/$prefix-$lane.md" "$attempt" "$out"
+        run_lane "$BOX" "$FACTORY_DIR/reviewers/$reviewer.md" "$attempt" "$out"
         lane_done "$BOX" "$phase" "$attempt" "$lane" && exit 0
         text=$(jq -r '.result // empty' "$out" 2>/dev/null)
         if is_limit_text "$text"; then
@@ -305,7 +348,7 @@ run_review_phase() {
     # The fix turn uses the round's number, so it reads the right reviews.
     if [ "$(rget "$RUN" sent)" != "$fix:$attempt" ]; then
       wstate_set "$BOX" "feature.step.$fix=" >/dev/null 2>&1
-      box_send "$BOX" "Use the feature-from-issue skill, phase \`$fix\` (attempt $attempt of $max). A = $attempt." \
+      box_send "$BOX" "Use the $SKILL skill, phase \`$fix\` (attempt $attempt of $max). A = $attempt." \
         || { fail_run "$phase" "cannot type into box $BOX"; return 1; }
       rset "$RUN" "sent=$fix:$attempt"
     fi
@@ -355,7 +398,7 @@ report_run() {
   if [ -n "$BOX" ]; then
     box_tag "$BOX" feature.phase=report
     if [ "$(rget "$RUN" sent)" != report:1 ]; then
-      msg="Use the feature-from-issue skill, phase \`report\`. The run's outcome is $outcome."
+      msg="Use the $SKILL skill, phase \`report\`. The run's outcome is $outcome."
       [ "$outcome" = fail ] && msg="$msg It failed in phase $(rget "$RUN" failed_phase): $(rget "$RUN" stop_reason)"
       [ -n "$(rget "$RUN" needs_human)" ] && msg="$msg It stopped because a person must decide something; put this in the issue comment, as the report phase says: $(rget "$RUN" needs_human)"
       box_send "$BOX" "$msg" && rset "$RUN" sent=report:1
@@ -388,6 +431,7 @@ drive() {
   [ -d "$(run_dir "$RUN")" ] || die "no run $RUN"
   LOG_FILE="$(run_dir "$RUN")/drive.log" LOG_TAG="drive $RUN"
   [ "$(rget "$RUN" status)" = finished ] && { log "already finished"; return 0; }
+  use_workflow "$(rget "$RUN" workflow | grep . || echo feature)" || die "run $RUN has an unknown workflow '$(rget "$RUN" workflow)'"
   BOX=""
   if [ -z "$(rget "$RUN" outcome)" ] && ensure_box; then
     for phase in $(phase_names); do

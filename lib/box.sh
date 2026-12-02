@@ -12,14 +12,15 @@
 DISCOBOX=${DISCOBOX:-discobox}
 RUN_HOME_DIR=feature-run   # the worker's run directory, under its home
 
-# box_create <run-id> <repo> <number> <issue-url> <pr-mode>: create the worker
-# box with no prompt (its harness starts idle), and print its id.
+# box_create <run-id> <repo> <number> <issue-url> <pr-mode> <workflow>:
+# create the worker box with no prompt (its harness starts idle), and print
+# its id.
 box_create() {
-  local id=$1 repo=$2 num=$3 url=$4 pr_mode=$5 out box args=()
+  local id=$1 repo=$2 num=$3 url=$4 pr_mode=$5 workflow=${6:-feature} out box args=()
   args=(run -d -o json
-    --description "feature-from-issue for $url (run $id)"
+    --description "$workflow-from-issue for $url (run $id)"
     --tag feature.run --tag "feature.run_id=$id" --tag "feature.repo=$repo"
-    --tag "feature.issue=$num" --tag feature.phase=starting
+    --tag "feature.issue=$num" --tag "feature.workflow=$workflow" --tag feature.phase=starting
     --skills "$FACTORY_DIR/worker-skills"
     -e "FEATURE_ISSUE_URL=$url"
     -e "FEATURE_PR_MODE=$pr_mode"
@@ -28,6 +29,7 @@ box_create() {
     -e "FEATURE_VERIFY_COMMAND=${FEATURE_VERIFY_COMMAND:-}"
     -e "FEATURE_REQUIRED_LABELS=${FEATURE_REQUIRED_LABELS:-}"
     -e "FEATURE_ISSUE_COMMENTS=${FEATURE_ISSUE_COMMENTS:-true}"
+    -e "FEATURE_WORKFLOW=$workflow"
     -e "FEATURE_RUN_ID=$id")
   # GitHub: the worker's role, narrowed to this repository. TypeSafe: only
   # its API host. The lead can bind only what it was delegated.
@@ -44,14 +46,17 @@ box_create() {
   box=$(jq -r '.id // .sandbox.id // empty' <<<"$out" 2>/dev/null)
   [ -n "$box" ] || box=$("$DISCOBOX" ls -q --tag "feature.run_id=$id" 2>/dev/null | head -n 1)
   [ -n "$box" ] || { echo "discobox run made no box this run can find: $(head -c 300 <<<"$out")" >&2; return 1; }
-  "$DISCOBOX" rename "$box" "feature ${repo#*/}#$num" >/dev/null 2>&1 || true
+  "$DISCOBOX" rename "$box" "$workflow ${repo#*/}#$num" >/dev/null 2>&1 || true
   printf '%s' "$box"
 }
 
-# box_find <repo> <number>: the id of an existing (not archived) box for the
-# issue, from an earlier run that failed and was kept.
+# box_find <repo> <number> <workflow>: the id of an existing (not archived)
+# box for the issue and workflow, from an earlier run that failed and was
+# kept. A box from the other workflow holds the wrong run, so it is not
+# reused.
 box_find() {
-  "$DISCOBOX" ls -q --tag feature.run --tag "feature.repo=$1" --tag "feature.issue=$2" 2>/dev/null | head -n 1
+  "$DISCOBOX" ls -q --tag feature.run --tag "feature.repo=$1" --tag "feature.issue=$2" \
+    --tag "feature.workflow=${3:-feature}" 2>/dev/null | head -n 1
 }
 
 box_start() { "$DISCOBOX" start "$1" >/dev/null; }
@@ -135,6 +140,7 @@ run_check() {
   { cat "$FACTORY_DIR/checks/lib.sh"; echo; tail -n +2 "$FACTORY_DIR/checks/$check.sh"; } \
     | "$DISCOBOX" exec "$b" -- env \
         FEATURE_PHASE="$phase" FEATURE_ATTEMPT="$attempt" \
+        FEATURE_REPRO_SHA256="${FEATURE_REPRO_SHA256:-}" \
         FEATURE_VERIFY_EACH_COMMIT="${FEATURE_VERIFY_EACH_COMMIT:-0}" \
         FEATURE_JUDGE="${FEATURE_JUDGE:-auto}" FEATURE_JEV_MODEL="${FEATURE_JEV_MODEL:-jev-1.14.0}" \
         FEATURE_JUDGE_ACCEPT="${FEATURE_JUDGE_ACCEPT:-0.8}" FEATURE_JUDGE_REJECT="${FEATURE_JUDGE_REJECT:-0.2}" \
