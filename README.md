@@ -284,6 +284,32 @@ Not done yet. When you want to:
    it (remove `orders/feature-from-issue-poll.toml` from `my-city`, or
    empty its `FEATURE_AUTO_RIGS`).
 
+### From GitHub, on another computer
+
+No clone needed: `discobox run` cuts a box from a GitHub repository, and
+the lead gets whatever is pushed to `main`.
+
+- **If that computer uses the same discobox server** (as a remote), the
+  lead already runs there; reach it by name, as below. Nothing to create.
+- **If it has its own server:**
+  1. Create the two project secrets there (step 2 above). That server also
+     needs GitHub access to clone this private repository.
+  2. Create the lead box from GitHub, then name it:
+     ```sh
+     discobox run -d -H shell --discobox-api --tag factory.lead --description "Software factory lead: polls build labels and drives worker boxes" thedadams/software-factory
+     discobox rename <the new box> software-factory
+     ```
+     On discobox v0.20.0 and later, `--name software-factory` on `run`
+     replaces the rename. With the beta channel, use `discobox-dev`.
+  3. Ask for the lead's credentials (step 4 above).
+
+Run only one lead for a set of repositories. Each lead keeps its runs,
+parked ADR reviews included, in its own box, so a second one knows nothing
+of the first one's runs. Two leads polling at once can also both pick up
+the same `db:build` issue. Before starting a lead somewhere else:
+- let the old lead's runs finish, or close their issues and PRs;
+- stop the old lead: `discobox stop software-factory`.
+
 Once it's running:
 
 ```sh
