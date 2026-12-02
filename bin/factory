@@ -40,6 +40,7 @@ ensure_driver() {
 cmd_serve() {
   local tick=${FACTORY_TICK:-60} last_poll=0 t id warned=""
   mkdir -p "$RUNS_DIR"
+  # shellcheck disable=SC2034 # LOG_TAG is read by log() in lib/common.sh
   LOG_FILE="$FACTORY_STATE/serve.log" LOG_TAG=serve
   log "serving from $FACTORY_DIR (state $FACTORY_STATE)"
   while :; do

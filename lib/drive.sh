@@ -374,7 +374,7 @@ label_result() {
   url=$(rget "$RUN" url) outcome=$(rget "$RUN" outcome) verdict=$(rget "$RUN" intake_verdict)
   building="${FEATURE_AUTO_LABEL_PREFIX:-db}:building"
   gh issue view "$url" --json labels --jq '.labels[].name' 2>/dev/null | grep -qxF "$building" || return 0
-  if [ "$outcome" = pass ]; then result=done
+  if [ "$outcome" = pass ]; then result='done'
   elif [ -n "$(rget "$RUN" needs_human)" ]; then result=needs-info
   elif [ -n "$verdict" ] && [ "$verdict" != ready_to_build ]; then result=needs-info
   else result=failed
@@ -429,6 +429,7 @@ drive() {
   local phase started=0 kind
   RUN=$1
   [ -d "$(run_dir "$RUN")" ] || die "no run $RUN"
+  # shellcheck disable=SC2034 # LOG_TAG is read by log() in lib/common.sh
   LOG_FILE="$(run_dir "$RUN")/drive.log" LOG_TAG="drive $RUN"
   [ "$(rget "$RUN" status)" = finished ] && { log "already finished"; return 0; }
   use_workflow "$(rget "$RUN" workflow | grep . || echo feature)" || die "run $RUN has an unknown workflow '$(rget "$RUN" workflow)'"

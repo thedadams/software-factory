@@ -80,7 +80,7 @@ issue() {
      "$f" >"$f.tmp" && mv "$f.tmp" "$f"
 }
 labels_of() { local repo=${REPO:-libarrie/libarrie}; jq -r --argjson n "$1" '.issues[] | select(.number == $n) | .labels | join(",")' "$T/gh/${repo//\//__}.json"; }
-runs() { ls -1 "$T/state/runs" 2>/dev/null | wc -l | tr -d ' '; }
+runs() { local n=0 d; for d in "$T/state/runs"/*/; do [ -d "$d" ] && n=$((n + 1)); done; echo "$n"; }
 run_of() { # run_of <repo> <n>: the run's state.json for the issue
   local d; for d in "$T/state/runs"/*; do
     [ "$(jq -r .repo "$d/state.json")" = "$1" ] && [ "$(jq -r .issue "$d/state.json")" = "$2" ] && { cat "$d/state.json"; return; }

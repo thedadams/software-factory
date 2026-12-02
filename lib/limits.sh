@@ -26,7 +26,7 @@ local_epoch() {
 # "resets Nov 26 at 3pm (Zone)". A time with no date is the first such
 # wall-clock time after the error.
 reset_epoch() {
-  local text=$1 hit=$2 re when tz day clock h m ampm epoch year
+  local text=$1 hit=$2 re tz day clock h m ampm epoch year
   re='resets (([A-Z][a-z]{2}) ([0-9]{1,2}) at )?([0-9]{1,2})(:([0-9]{2}))?(am|pm) \(([A-Za-z_/+-]+)\)'
   [[ "$text" =~ $re ]] || return 0
   h=$((10#${BASH_REMATCH[4]})); m=${BASH_REMATCH[6]:-00}; ampm=${BASH_REMATCH[7]}; tz=${BASH_REMATCH[8]}

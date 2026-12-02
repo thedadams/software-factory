@@ -9,6 +9,10 @@
 # not spell out is marked ASSUMED: that `discobox exec` keeps stdout and
 # stderr apart when no PTY is allocated.
 
+# The scripts run in the box are single-quoted on purpose: their $variables
+# expand there, not here.
+# shellcheck disable=SC2016
+
 DISCOBOX=${DISCOBOX:-discobox}
 RUN_HOME_DIR=feature-run   # the worker's run directory, under its home
 

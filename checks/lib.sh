@@ -163,14 +163,14 @@ probe_restore() {
         out=$(jj_q "$PROBE_WORK" new "$PROBE_TIP" 2>&1) \
           || { say "cannot move $PROBE_WORK back to $PROBE_TIP: $out"; return 1; } ;;
     esac
-    for id in $(sed -n 's/^probe=//p' "$PROBE_STATE"); do
+    while read -r id <&3; do
       if [ -n "$recovering" ] \
          && [ "$(jj_q "$PROBE_WORK" log --no-graph -r "$id" -T 'empty' 2>/dev/null)" = false ]; then
         note "kept throwaway change $id from an interrupted build check because it has changes; abandon it with 'jj abandon $id' if they are only build output"
         continue
       fi
       jj_q "$PROBE_WORK" abandon "$id" >/dev/null 2>&1 || true
-    done
+    done 3< <(sed -n 's/^probe=//p' "$PROBE_STATE")
   else
     if [ "$(git -C "$PROBE_WORK" symbolic-ref -q --short HEAD 2>/dev/null)" != "$PROBE_BRANCH" ]; then
       git -C "$PROBE_WORK" reset -q --hard 2>/dev/null
@@ -484,7 +484,7 @@ round_dir() {
 # or no. Anything unreadable counts as blocking.
 self_verdict() {
   local v
-  v=$(awk '/^## /{ s = (tolower($0) ~ /^## verdict/) ; next } s && NF { print; exit }' "$1" | tr 'A-Z' 'a-z')
+  v=$(awk '/^## /{ s = (tolower($0) ~ /^## verdict/) ; next } s && NF { print; exit }' "$1" | tr '[:upper:]' '[:lower:]')
   v=$(printf '%s' "$v" | tr -c 'a-z_\n' ' ' | awk '{ print $1; exit }')
   case "$v" in approve|approved) echo no ;; *) echo yes ;; esac
 }
@@ -523,4 +523,5 @@ judge_review_round() {
   fail "$key: $block; lanes with open blocker or major findings: ${blocking[*]} (reviews in $dir); another round will run"
 }
 
+# shellcheck disable=SC2034 # read by each check, to skip loading lib.sh twice
 FEATURE_LIB_LOADED=1

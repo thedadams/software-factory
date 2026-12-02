@@ -38,6 +38,7 @@ poll_once() {
   local MAX_LAUNCH_FAILURES=3
   local STATE="$FACTORY_STATE/poll"
   local L_BUILD="$PREFIX:build" L_BUILDING="$PREFIX:building" L_FAILED="$PREFIX:failed"
+  # shellcheck disable=SC2034 # LOG_TAG is read by log() in lib/common.sh
   local LOG_FILE="$STATE/poll.log" LOG_TAG=poll
   local repo active=0 launched=0 n candidates num url workflow who out bug_json list_jq repos=()
 

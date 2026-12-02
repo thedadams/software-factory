@@ -177,7 +177,7 @@ log_has() { # log_has <name> <text>: checks.log in the run dir contains text
   else FAILED=$((FAILED + 1)); echo "FAIL $1: checks.log lacks '$2'"; sed 's/^/     /' "$T/run/checks.log" 2>/dev/null | tail -n 5; fi
 }
 rm -f "$T/run/checks.log"
-TYPESAFE_API_KEY= STUB_LLM_DOWN=1 expect 0 "notes: no judge, approvals still pass" design-review-approved.sh
+TYPESAFE_API_KEY='' STUB_LLM_DOWN=1 expect 0 "notes: no judge, approvals still pass" design-review-approved.sh
 log_has "notes: a missing key is explained" "jev skipped: TYPESAFE_API_KEY is not bound to this box"
 log_has "notes: the LLM's own error is kept" "llm judge failed (exit 1, model haiku): You have hit your limit"
 log_has "notes: entries carry the phase" " test no judge available for architecture"

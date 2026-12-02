@@ -254,13 +254,13 @@ check "run: the worker gets GitHub for its repository and TypeSafe for its API o
 check "limit: noticed in the transcript" "$(grep -c 'usage limit (You.ve hit your limit' "$T/state/runs/$ID/drive.log")" 1
 check "limit: told to carry on once it reset" "$(grep -c '^Your usage limit has reset' "$T/boxes/$B/inbox")" 1
 check "design review: round 1's major finding forced round 2" "$(st "$ID" attempt.design-review)" 2
-check "design review: three lanes per round" "$(ls "$T/boxes/$B/home/feature-run/design-review/attempt-1" | grep -c -E '^(architecture|testing|security)\.md$')" 3
+check "design review: three lanes per round" "$(reviews "$T/boxes/$B/home/feature-run/design-review/attempt-1" architecture testing security)" 3
 check "implement: the failed check spent an attempt" "$(st "$ID" attempt.implement)" 2
 check "implement: its complaint became the feedback file" \
   "$(grep -c 'no commits ahead' "$T/boxes/$B/home/feature-run/feedback/implement-1.txt")" 1
 check "implement: attempt 2 was told to read it, and did" \
   "$(grep -c 'feedback/implement-1.txt first' "$T/boxes/$B/inbox"):$([ -f "$T/boxes/$B/read-feedback" ] && echo read)" "1:read"
-check "code review: four lanes, one round" "$(ls "$T/boxes/$B/home/feature-run/code-review/attempt-1" | grep -c '\.md$')" 4
+check "code review: four lanes, one round" "$(reviews "$T/boxes/$B/home/feature-run/code-review/attempt-1" correctness design tests security)" 4
 check "checks: run.json records the judged verdicts" \
   "$(jq -r '[.["feature.design_review.verdict"], .["feature.code_review.verdict"], .["feature.verify.status"]] | join(" ")' "$T/boxes/$B/home/feature-run/run.json")" \
   "approved approved pass"
@@ -288,7 +288,7 @@ ID3=$(bash "$FACTORY" start "$URL2" 2>/dev/null)
 echo intake >"$T/boxes/$B2/block-on"   # the worker asks a person once
 drive "$ID3"
 check "reuse: the kept box is started again" "$(st "$ID3" box):$(grep -c 'reusing box' "$T/state/runs/$ID3/drive.log")" "$B2:1"
-check "reuse: no new box" "$(ls -1d "$T/boxes"/sbx_* | wc -l | tr -d ' ')" 2
+check "reuse: no new box" "$(set -- "$T/boxes"/sbx_*; echo $#)" 2
 check "reuse: the rerun passes" "$(st "$ID3" outcome)" pass
 check "blocked: logged for the person, then waited out" "$(grep -c 'waiting on a person (blocked:question)' "$T/state/runs/$ID3/drive.log")" 1
 

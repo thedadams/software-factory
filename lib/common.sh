@@ -65,7 +65,10 @@ rset() {
 }
 
 # run_ids: every run the lead knows, oldest first.
-run_ids() { ls -1 "$RUNS_DIR" 2>/dev/null | sort; }
+run_ids() {
+  local d
+  for d in "$RUNS_DIR"/*/; do [ -d "$d" ] && d=${d%/} && printf '%s\n' "${d##*/}"; done | LC_ALL=C sort
+}
 
 # active_run_for <repo> <number>: the id of an unfinished run for the issue.
 active_run_for() {
