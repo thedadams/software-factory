@@ -10,7 +10,10 @@
 #   <p>:done       run passed             (the driver's report)
 #   <p>:needs-info run stopped at intake  (the driver's report)
 #   <p>:failed     run failed, or it could not be started
-#   <p>:rejected   the label was added by someone not on the allowlist
+#
+# An issue whose build label was last added by someone not on the allowlist
+# is left alone: no run, no label change. The poll skips it every time
+# until an allowlisted user adds the label again.
 #
 # What changed: repositories are listed directly (FEATURE_AUTO_REPOS, no
 # rigs), and a launch records a new run for `serve` to drive instead of
@@ -28,7 +31,7 @@ poll_once() {
   local PR_MODE=${FEATURE_AUTO_PR_MODE:-ready}
   local MAX_LAUNCH_FAILURES=3
   local STATE="$FACTORY_STATE/poll"
-  local L_BUILD="$PREFIX:build" L_BUILDING="$PREFIX:building" L_FAILED="$PREFIX:failed" L_REJECTED="$PREFIX:rejected"
+  local L_BUILD="$PREFIX:build" L_BUILDING="$PREFIX:building" L_FAILED="$PREFIX:failed"
   local LOG_FILE="$STATE/poll.log" LOG_TAG=poll
   local repo active=0 launched=0 n candidates num url who out repos=()
 
@@ -74,7 +77,6 @@ $PREFIX:building|FBCA04|The software factory is working on this issue
 $PREFIX:done|1D76DB|The software factory finished this issue
 $PREFIX:needs-info|D876E3|The software factory stopped at intake; see its comment
 $PREFIX:failed|B60205|Software factory run failed or could not start
-$PREFIX:rejected|5319E7|Build label was added by someone not allowed to trigger runs
 EOF
   }
   # _launch_failed <repo> <number> <current-label> <what> <output>
@@ -114,8 +116,7 @@ EOF
     while read -r num url <&3; do
       who=$(_labeller "$repo" "$num") || { log "$repo#$num: cannot read issue events; will retry"; continue; }
       if [ -z "$who" ] || ! _allowed "$who"; then
-        _swap "$repo" "$num" "$L_BUILD" "$L_REJECTED" \
-          && log "$repo#$num: label added by '${who:-unknown}', who is not allowed; marked $L_REJECTED"
+        log "$repo#$num: label added by '${who:-unknown}', who is not allowed; skipped"
         continue
       fi
       if [ "$active" -ge "$MAX_ACTIVE" ]; then

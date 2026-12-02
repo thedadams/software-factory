@@ -42,9 +42,10 @@ Nothing here has been started yet. See [Starting it](#starting-it).
 1. **Poll.** Every 15 minutes the lead lists `db:build` issues in
    `FEATURE_AUTO_REPOS`. An allowlisted labeller's issue is swapped to
    `db:building` and recorded as a run, up to `FEATURE_AUTO_MAX_ACTIVE` (3)
-   runs in flight. Another user's label is marked `db:rejected`. All of this
-   is unchanged from Gas City except the prefix: `db:` instead of `gc:`.
-   The poller creates the six `db:*` labels in each repository the first
+   runs in flight. An issue whose label was added by anyone else is left
+   alone: no run and no label change. The rest is unchanged from Gas City
+   except the prefix: `db:` instead of `gc:`.
+   The poller creates the five `db:*` labels in each repository the first
    time it finds a `db:build` issue there.
 2. **Box.** The lead creates a worker box from the repository:
    - its harness starts with no prompt;

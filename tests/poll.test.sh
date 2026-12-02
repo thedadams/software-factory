@@ -102,7 +102,7 @@ check "start: label swapped to building" "$(labels_of 7)" "db:building,enhanceme
 check "start: the run names the issue, its repo and pr mode" \
   "$(run_of libarrie/libarrie 7 | jq -r '[.url, .pr_mode, .status, .phase] | join(" ")')" \
   "https://github.com/libarrie/libarrie/issues/7 draft new intake"
-check "start: workflow labels created" "$(jq '.labels | length' "$T/gh/libarrie__libarrie.json")" 6
+check "start: workflow labels created" "$(jq '.labels | length' "$T/gh/libarrie__libarrie.json")" 5
 run
 check "idempotent: second poll starts nothing" "$(runs)" 1
 
@@ -110,7 +110,10 @@ check "idempotent: second poll starts nothing" "$(runs)" 1
 reset; issue 8 mallory db:build
 run
 check "allowlist: no run for an outsider" "$(runs)" 0
-check "allowlist: outsider's label marked rejected" "$(labels_of 8)" "db:rejected"
+check "allowlist: outsider's issue keeps its labels" "$(labels_of 8)" "db:build"
+check "allowlist: outsider's issue is never edited" "$(grep -c 'issue edit 8' "$T/gh/calls.log")" 0
+run
+check "allowlist: skipped again on the next poll" "$(runs):$(labels_of 8)" "0:db:build"
 reset; issue 9 thedadams db:build
 FEATURE_AUTO_ALLOW="alice, thedadams" run
 check "allowlist: comma list with spaces works" "$(runs)" 1
