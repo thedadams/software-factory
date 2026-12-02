@@ -385,6 +385,58 @@ FEATURE_ATTEMPT=1 expect 0 "bugfix design review: rootcause, testing, security a
 printf '## Verdict\niterate\n## Findings\n- [major] treats the symptom\n' >"$T/run/design-review/attempt-1/rootcause.md"
 FEATURE_ATTEMPT=1 expect 1 "bugfix design review: a major root-cause finding blocks" bugfix-design-review-approved.sh
 
+# --- ADR: plan, publish, revise, and the approved ADR is frozen -----------------------
+adr_doc() { printf '# 1. X\nStatus: Accepted\n## Context\n## Decision\n## Alternatives\n## Consequences\n%s\n' "${1:-}" >"$T/run/adr.md"; }
+reset_state; make_repo; set_meta feature.vcs=git; set_meta "feature.verify_command=true"
+set_meta "feature.plan_path=$T/run/plan.md"
+printf '%s\n' "## Problem" "## Acceptance criteria" "## Approach" "## Changes" "## Alternatives considered" \
+  "## Test plan" "## Security considerations" "## Risks and rollback" "## Out of scope" >"$T/run/plan.md"
+expect 0 "adr plan: no ADR needed when review is off" plan-ready.sh
+EXPECT_ENV=(FEATURE_ADR_REVIEW=always)
+expect 1 "adr plan: review on, no ADR fails" plan-ready.sh
+adr_doc; set_meta "feature.adr_path=$T/run/adr.md"
+expect 1 "adr plan: no repository path fails" plan-ready.sh
+set_meta "feature.adr.repo_path=../escape.md"
+expect 1 "adr plan: a path outside the repository fails" plan-ready.sh
+set_meta "feature.adr.repo_path=docs/adr/0001-x.md"
+expect 0 "adr plan: an ADR with every section passes" plan-ready.sh
+printf '# 1. X\n## Context\n' >"$T/run/adr.md"
+expect 1 "adr plan: an ADR missing sections fails" plan-ready.sh
+EXPECT_ENV=()
+
+adr_doc
+expect 1 "adr publish: not in the clone fails" adr-published.sh
+mkdir -p "$T/work/docs/adr"; adr_doc "edited"; cp "$T/run/adr.md" "$T/work/docs/adr/0001-x.md"; adr_doc
+expect 1 "adr publish: a copy that differs from the reviewed ADR fails" adr-published.sh
+cp "$T/run/adr.md" "$T/work/docs/adr/0001-x.md"
+expect 1 "adr publish: uncommitted fails" adr-published.sh
+git -C "$T/work" add docs; git -C "$T/work" -c user.email=t@t -c user.name=t commit -q -m "docs(adr): x"
+expect 1 "adr publish: not pushed fails" adr-published.sh
+git -C "$T/work" push -q -u origin feature/1-x 2>/dev/null
+expect 1 "adr publish: no PR fails" adr-published.sh
+set_meta feature.pr_url=https://github.com/acme/widget/pull/9
+expect 0 "adr publish: committed, pushed, in a PR passes" adr-published.sh
+ASUM=$(get_meta feature.adr.sha256)
+if [ "$ASUM" = "$(shasum -a 256 "$T/work/docs/adr/0001-x.md" | cut -d' ' -f1)" ]; then PASS=$((PASS + 1)); echo "ok   adr publish: the ADR's hash is recorded"
+else FAILED=$((FAILED + 1)); echo "FAIL adr publish: hash '$ASUM'"; fi
+
+mkdir -p "$T/run/adr-review/round-1"
+printf '## Review 5\n## Comment 7001\n' >"$T/run/adr-review/round-1/feedback.md"
+printf 'review 5\nreview-comment 7001\ncomment 601\n' >"$T/run/adr-review/round-1/ids.txt"
+expect 1 "adr revise: no round recorded fails" adr-revised.sh
+set_meta feature.adr.round=1
+expect 1 "adr revise: no response fails" adr-revised.sh
+printf '## review 5\nok\n## review-comment 7001\nok\n' >"$T/run/adr-review/round-1/response.md"
+expect 1 "adr revise: an unanswered comment fails" adr-revised.sh
+printf '## comment 601\nok\n' >>"$T/run/adr-review/round-1/response.md"
+expect 0 "adr revise: every item answered passes" adr-revised.sh
+
+gcommit code "feat: code"
+FEATURE_ADR_SHA256=$ASUM expect 0 "adr frozen: build passes with the approved ADR" verify-build.sh
+echo "- sneaky" >>"$T/work/docs/adr/0001-x.md"; git -C "$T/work" -c user.email=t@t -c user.name=t commit -q -am "docs: tweak"
+FEATURE_ADR_SHA256=$ASUM expect 1 "adr frozen: an ADR changed after approval fails" verify-build.sh
+expect 0 "adr frozen: no approval on record, no check" verify-build.sh
+
 rm -f "$T/run/run.json"
 expect 1 "state: no run.json fails (intake creates it)" intake-recorded.sh
 echo '{' >"$T/run/run.json"

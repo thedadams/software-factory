@@ -10,6 +10,15 @@
 #   <p>:done       run passed             (the driver's report)
 #   <p>:needs-info run stopped at intake  (the driver's report)
 #   <p>:failed     run failed, or it could not be started
+#   <p>:adr-review a feature run is parked until a person reviews its ADR
+#                  (the driver); it holds no run slot while it waits
+#   <p>:adr-approved  on the run's pull request: the ADR is approved (you)
+#
+# A parked run resumes, when a slot is free, once an allowlisted user
+# reviews the draft PR that holds the ADR: a submitted review or a comment
+# on the PR (newer than the run parked) sends it back to revise the ADR; an
+# approving review, or the adr-approved label on the PR, sends it on to
+# implement. A closed PR or issue ends the run as failed.
 #
 # The issue's other labels pick the workflow: one that also carries the bug
 # label (FEATURE_AUTO_BUG_LABEL, default "bug") runs the bugfix workflow;
@@ -38,9 +47,10 @@ poll_once() {
   local MAX_LAUNCH_FAILURES=3
   local STATE="$FACTORY_STATE/poll"
   local L_BUILD="$PREFIX:build" L_BUILDING="$PREFIX:building" L_FAILED="$PREFIX:failed"
+  local L_ADR_REVIEW="$PREFIX:adr-review" L_ADR_APPROVED="$PREFIX:adr-approved"
   # shellcheck disable=SC2034 # LOG_TAG is read by log() in lib/common.sh
   local LOG_FILE="$STATE/poll.log" LOG_TAG=poll
-  local repo active=0 launched=0 n candidates num url workflow who out bug_json list_jq repos=()
+  local repo active=0 launched=0 resumed=0 n candidates num url workflow who out bug_json list_jq repos=()
 
   [[ "$PREFIX" =~ ^[A-Za-z0-9._-]+$ ]] || { log "error: FEATURE_AUTO_LABEL_PREFIX must match [A-Za-z0-9._-]+"; return 1; }
   [[ "$MAX_ACTIVE" =~ ^[0-9]+$ ]] || { log "error: FEATURE_AUTO_MAX_ACTIVE must be a number"; return 1; }
@@ -65,11 +75,14 @@ poll_once() {
 
   _allowed() { case ",${ALLOW// /}," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
   _swap() { gh issue edit "$2" --repo "$1" --remove-label "$3" --add-label "$4" >/dev/null; }
+  # _labeller <repo> <number> [label]: who last added the label (default:
+  # the build label) to the issue or pull request.
   _labeller() {
     gh api "repos/$1/issues/$2/events" --paginate \
-      --jq ".[] | select(.event == \"labeled\" and .label.name == \"$L_BUILD\") | .actor.login" \
+      --jq ".[] | select(.event == \"labeled\" and .label.name == \"${3:-$L_BUILD}\") | .actor.login" \
       | tail -n 1
   }
+  _has_label() { gh api "repos/$1/issues/$2/labels" --jq '.[].name' 2>/dev/null | grep -qxF "$3"; }
   _failures_file() { printf '%s/failures-%s-%s' "$STATE" "${1//\//__}" "$2"; }
   _ensure_labels() {
     local repo=$1 have name color desc
@@ -84,6 +97,8 @@ $PREFIX:building|FBCA04|The software factory is working on this issue
 $PREFIX:done|1D76DB|The software factory finished this issue
 $PREFIX:needs-info|D876E3|The software factory stopped at intake; see its comment
 $PREFIX:failed|B60205|Software factory run failed or could not start
+$PREFIX:adr-review|C5DEF5|The software factory is waiting for a person to review the ADR in its draft PR
+$PREFIX:adr-approved|0E8A16|On the draft PR: the ADR is approved; the software factory implements it
 EOF
   }
   # _launch_failed <repo> <number> <current-label> <what> <output>
@@ -102,6 +117,72 @@ EOF
     fi
   }
 
+  # _resume_parked: the runs parked for ADR review that a person has
+  # answered, in order, while slots are free. Only allowlisted users'
+  # reviews, comments and labels count, so nobody else can steer a run.
+  _resume_parked() {
+    local id repo num url pr st ist reviews comments rid cid who state approved decision new_r new_c
+    for id in $(run_ids); do
+      [ "$(rget "$id" status)" = parked ] || continue
+      repo=$(rget "$id" repo) num=$(rget "$id" issue) url=$(rget "$id" pr_url); pr=${url##*/}
+      if ! st=$(gh api "repos/$repo/pulls/$pr" --jq .state 2>/dev/null) \
+         || ! ist=$(gh api "repos/$repo/issues/$num" --jq .state 2>/dev/null); then
+        log "$repo#$num: cannot read $url or its issue; will retry"; continue
+      fi
+      if [ "$st" != open ] || [ "$ist" != open ]; then
+        _has_label "$repo" "$num" "$L_ADR_REVIEW" && _swap "$repo" "$num" "$L_ADR_REVIEW" "$L_FAILED"
+        rset "$id" outcome=fail failed_phase=adr-review status=finished \
+          "stop_reason=the ADR's pull request or its issue was closed during review" \
+          "finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        log "$repo#$num: closed during ADR review; run $id ended as failed"
+        continue
+      fi
+      if ! reviews=$(gh api "repos/$repo/pulls/$pr/reviews" --paginate --jq '.[] | "\(.id) \(.user.login) \(.state)"') \
+         || ! comments=$(gh api "repos/$repo/issues/$pr/comments" --paginate --jq '.[] | "\(.id) \(.user.login)"'); then
+        log "$repo#$num: cannot read the reviews of $url; will retry"; continue
+      fi
+      new_r="" new_c="" approved=""
+      while read -r rid who state; do
+        if [ -z "$rid" ] || [ "$rid" -le "$(rget "$id" adr_seen_review | grep . || echo 0)" ] || ! _allowed "$who"; then
+          continue
+        fi
+        case $state in
+          APPROVED) approved="an approving review by $who" ;;
+          COMMENTED|CHANGES_REQUESTED) new_r+=" $rid" ;;
+        esac
+      done <<<"$reviews"
+      while read -r cid who; do
+        [ -n "$cid" ] && [ "$cid" -gt "$(rget "$id" adr_seen_comment | grep . || echo 0)" ] && _allowed "$who" && new_c+=" $cid"
+      done <<<"$comments"
+      if [ -z "$approved" ] && _has_label "$repo" "$pr" "$L_ADR_APPROVED"; then
+        who=$(_labeller "$repo" "$pr" "$L_ADR_APPROVED")
+        if [ -n "$who" ] && _allowed "$who"; then approved="$L_ADR_APPROVED from $who"
+        else log "$repo#$num: $L_ADR_APPROVED was added by '${who:-unknown}', who is not allowed; ignored"; fi
+      fi
+      # Feedback wins over approval: the person sees the revision first.
+      new_r=${new_r# } new_c=${new_c# }
+      if [ -n "$new_r$new_c" ]; then decision=revise
+      elif [ -n "$approved" ]; then decision=approved
+      else continue
+      fi
+      if [ "$active" -ge "$MAX_ACTIVE" ]; then
+        log "$repo#$num: ADR $decision; waiting for a slot ($active of $MAX_ACTIVE runs active)"
+        continue
+      fi
+      # Record the decision, then take the slot back; undo the record if
+      # the label cannot move, so the next poll tries again.
+      rset "$id" status=running "adr_resume=$decision" "adr_new_reviews=$new_r" "adr_new_comments=$new_c" \
+        || { log "$repo#$num: cannot record the ADR decision for run $id; will retry"; continue; }
+      if _has_label "$repo" "$num" "$L_ADR_REVIEW" && ! _swap "$repo" "$num" "$L_ADR_REVIEW" "$L_BUILDING"; then
+        rset "$id" status=parked adr_resume= adr_new_reviews= adr_new_comments=
+        log "$repo#$num: cannot claim; will retry"; continue
+      fi
+      active=$((active + 1)); resumed=$((resumed + 1))
+      if [ "$decision" = approved ]; then log "$repo#$num: ADR approved ($approved); resuming run $id"
+      else log "$repo#$num: ADR feedback (reviews: ${new_r:-none}; comments: ${new_c:-none}); resuming run $id to revise"; fi
+    done
+  }
+
   IFS=',' read -r -a repos <<<"${REPOS// /}"
   # Each candidate as "<number> <url> <workflow>". gh's --jq takes no
   # --arg, so the bug label goes in as a jq string literal; empty matches
@@ -118,6 +199,9 @@ EOF
       || { log "error: $repo: cannot list $L_BUILDING issues"; return 1; }
     active=$((active + n))
   done
+
+  # Parked runs first: they are older than any new issue.
+  _resume_parked
 
   for repo in "${repos[@]}"; do
     [ -n "$repo" ] || continue
@@ -155,7 +239,7 @@ EOF
     done 3<<<"$candidates"
   done
 
-  log "done: polled ${repos[*]}; $launched started, $active of $MAX_ACTIVE active"
+  log "done: polled ${repos[*]}; $launched started, $resumed resumed, $active of $MAX_ACTIVE active"
 }
 
 # start_preflight: what `gc sling --dry-run` caught: the lead can create
@@ -175,6 +259,10 @@ start_run() {
   owner=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]} num=${BASH_REMATCH[3]}
   case "$pr_mode" in none|draft|ready) ;; *) echo "pr mode must be none, draft, or ready" >&2; return 1 ;; esac
   case "$workflow" in feature|bugfix) ;; *) echo "workflow must be feature or bugfix" >&2; return 1 ;; esac
+  # ADR review needs a PR to hold the ADR, and is for features only.
+  local adr=${FEATURE_ADR_REVIEW:-always}
+  case "$adr" in always|never) ;; *) echo "FEATURE_ADR_REVIEW must be always or never" >&2; return 1 ;; esac
+  { [ "$workflow" = feature ] && [ "$pr_mode" != none ]; } || adr=never
   if existing=$(active_run_for "$owner/$name" "$num"); then
     echo "$owner/$name#$num is already running as $existing" >&2; return 1
   fi
@@ -189,7 +277,7 @@ start_run() {
     [ -e "$(run_dir "$id")" ] || return 1
     n=$((n + 1)); id="$base-$n"
   done
-  rset "$id" "id=$id" "url=$url" "repo=$owner/$name" "issue=$num" "pr_mode=$pr_mode" "workflow=$workflow" \
+  rset "$id" "id=$id" "url=$url" "repo=$owner/$name" "issue=$num" "pr_mode=$pr_mode" "workflow=$workflow" "adr_review=$adr" \
     status=new phase=intake "created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
   printf '%s\n' "$id"
 }

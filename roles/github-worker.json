@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "Software factory worker: read the repository, push branches to it, open and update the run's PR (draft or ready), and post or update the run's issue comment. No merge, no labels, no closing anything, no other repository.",
+  "description": "Software factory worker: read the repository, push branches to it, open and update the run's PR (draft or ready) and reply to review comments on it, and post or update the run's issue comment. No merge, no labels, no closing anything, no other repository.",
   "parameters": {
     "owner": {
       "type": "pathSegment"
@@ -86,6 +86,17 @@
       ],
       "paths": [
         "/repos/${owner}/${repo}/pulls"
+      ]
+    },
+    {
+      "hosts": [
+        "api.github.com"
+      ],
+      "methods": [
+        "POST"
+      ],
+      "paths": [
+        "/repos/${owner}/${repo}/pulls/*/comments/*/replies"
       ]
     },
     {

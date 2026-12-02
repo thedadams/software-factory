@@ -59,8 +59,9 @@ cmd_serve() {
       ( poll_once ) || log "poll failed; see $FACTORY_STATE/poll/poll.log"
       last_poll=$t
     fi
+    # A parked run waits for its ADR review; the poll resumes it.
     for id in $(run_ids); do
-      [ "$(rget "$id" status)" = finished ] || ensure_driver "$id"
+      case $(rget "$id" status) in finished|parked) ;; *) ensure_driver "$id" ;; esac
     done
     sleep "$tick"
   done

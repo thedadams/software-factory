@@ -45,8 +45,18 @@ case "$1 $2" in
     f=$(db "$(opt repo "$@")")
     jq --arg l "$3" '.labels += [$l]' "$f" >"$f.tmp" && mv "$f.tmp" "$f" ;;
   "api repos/"*)
-    path=${2#repos/}; repo=${path%%/issues/*}; rest=${path#*/issues/}; num=${rest%%/*}
-    jq -c --argjson n "$num" '.issues[] | select(.number == $n) | .events' "$(db "$repo")" \
+    # repos/<owner>/<repo>/(issues|pulls)/<n>[/<what>]. A pull request is
+    # an issue here too, with reviews and comments.
+    IFS=/ read -r _ o r _ num what <<<"$2"
+    case $what in
+      events) f='.events // []' ;;
+      labels) f='.labels | map({name: .})' ;;
+      reviews) f='.reviews // []' ;;
+      comments) f='.comments // []' ;;
+      "") f='{state: (.state // "open")}' ;;
+      *) echo "stub gh: unsupported: $*" >&2; exit 2 ;;
+    esac
+    jq -c --argjson n "$num" ".issues[] | select(.number == \$n) | $f" "$(db "$o/$r")" \
       | jq -r "$(jqarg "$@")" ;;
   *) echo "stub gh: unsupported: $*" >&2; exit 2 ;;
 esac
@@ -79,6 +89,25 @@ issue() {
                  {event: "labeled", label: {name: "db:build"}, actor: {login: $w}}]}]' \
      "$f" >"$f.tmp" && mv "$f.tmp" "$f"
 }
+# pr <n> <labels...>: an open pull request (PRs are issues to GitHub).
+pr() {
+  local f="$T/gh/libarrie__libarrie.json" n=$1; shift
+  jq --argjson n "$n" --argjson l "$(printf '%s\n' "$@" | grep . | jq -R . | jq -s .)" \
+    '.issues += [{number: $n, url: "https://github.com/libarrie/libarrie/pull/\($n)", state: "open",
+                  labels: $l, events: [], reviews: [], comments: []}]' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+}
+# on <n> <jq>: change issue or PR <n>.
+on() { local f="$T/gh/libarrie__libarrie.json"; jq --argjson n "$1" "(.issues[] | select(.number == \$n)) |= ($2)" "$f" >"$f.tmp" && mv "$f.tmp" "$f"; }
+# parked <id> <issue> <pr>: a run parked for ADR review; the newest review
+# and comment on its PR when it parked were 10 and 20.
+parked() {
+  mkdir -p "$T/state/runs/$1"
+  jq -n --arg id "$1" --arg n "$2" --arg pr "https://github.com/libarrie/libarrie/pull/$3" \
+    '{id: $id, repo: "libarrie/libarrie", issue: $n, url: "https://github.com/libarrie/libarrie/issues/\($n)",
+      workflow: "feature", adr_review: "always", status: "parked", phase: "adr-review", adr_step: "parked",
+      pr_url: $pr, adr_seen_review: "10", adr_seen_comment: "20"}' >"$T/state/runs/$1/state.json"
+}
+st() { jq -r --arg k "$2" '.[$k] // ""' "$T/state/runs/$1/state.json"; }
 labels_of() { local repo=${REPO:-libarrie/libarrie}; jq -r --argjson n "$1" '.issues[] | select(.number == $n) | .labels | join(",")' "$T/gh/${repo//\//__}.json"; }
 runs() { local n=0 d; for d in "$T/state/runs"/*/; do [ -d "$d" ] && n=$((n + 1)); done; echo "$n"; }
 run_of() { # run_of <repo> <n>: the run's state.json for the issue
@@ -103,7 +132,7 @@ check "start: label swapped to building" "$(labels_of 7)" "db:building,enhanceme
 check "start: the run names the issue, its repo and pr mode" \
   "$(run_of libarrie/libarrie 7 | jq -r '[.url, .pr_mode, .status, .phase] | join(" ")')" \
   "https://github.com/libarrie/libarrie/issues/7 draft new intake"
-check "start: workflow labels created" "$(jq '.labels | length' "$T/gh/libarrie__libarrie.json")" 5
+check "start: workflow labels created" "$(jq '.labels | length' "$T/gh/libarrie__libarrie.json")" 7
 run
 check "idempotent: second poll starts nothing" "$(runs)" 1
 
@@ -138,6 +167,64 @@ check "workflow: an empty bug label means always feature" "$(run_of libarrie/lib
 reset; issue 44 mallory db:build bug
 run
 check "workflow: an outsider's bug is still left alone" "$(runs):$(labels_of 44)" "0:db:build,bug"
+
+# --- parked runs: ADR review --------------------------------------------------------
+reset; issue 50 thedadams db:adr-review; pr 51; parked r50 50 51
+run
+check "adr: no answer, the run stays parked" "$(st r50 status):$(labels_of 50)" "parked:db:adr-review"
+on 51 '.reviews += [{id: 9, user: {login: "thedadams"}, state: "COMMENTED"}]'
+run
+check "adr: a review from before it parked (the worker's replies) does not count" "$(st r50 status)" parked
+on 51 '.reviews += [{id: 11, user: {login: "mallory"}, state: "COMMENTED"}] | .comments += [{id: 21, user: {login: "mallory"}}]'
+run
+check "adr: an outsider's review and comment do not count" "$(st r50 status)" parked
+on 51 '.reviews += [{id: 12, user: {login: "thedadams"}, state: "COMMENTED"}, {id: 13, user: {login: "thedadams"}, state: "PENDING"}]'
+run
+check "adr: a person's review resumes the run to revise" "$(st r50 status):$(st r50 adr_resume):$(st r50 adr_new_reviews)" "running:revise:12"
+check "adr: the run takes a slot again" "$(labels_of 50)" "db:building"
+
+reset; issue 52 thedadams db:adr-review; pr 53; parked r52 52 53
+on 53 '.comments += [{id: 22, user: {login: "thedadams"}}]'
+run
+check "adr: a PR comment counts as feedback" "$(st r52 adr_resume):$(st r52 adr_new_comments)" "revise:22"
+
+reset; issue 54 thedadams db:adr-review; pr 55 db:adr-approved; parked r54 54 55
+on 55 '.events += [{event: "labeled", label: {name: "db:adr-approved"}, actor: {login: "mallory"}}]'
+run
+check "adr: an outsider's approval label is ignored" "$(st r54 status):$(grep -c "db:adr-approved was added by 'mallory'" "$T/state/poll/poll.log")" "parked:1"
+on 55 '.events += [{event: "labeled", label: {name: "db:adr-approved"}, actor: {login: "thedadams"}}]'
+run
+check "adr: the approval label resumes the run to implement" "$(st r54 status):$(st r54 adr_resume):$(labels_of 54)" "running:approved:db:building"
+
+reset; issue 56 thedadams db:adr-review; pr 57; parked r56 56 57
+on 57 '.reviews += [{id: 14, user: {login: "thedadams"}, state: "APPROVED"}]'
+run
+check "adr: an approving review approves" "$(st r56 adr_resume)" approved
+
+reset; issue 58 thedadams db:adr-review; pr 59 db:adr-approved; parked r58 58 59
+on 59 '.events += [{event: "labeled", label: {name: "db:adr-approved"}, actor: {login: "thedadams"}}] | .reviews += [{id: 15, user: {login: "thedadams"}, state: "COMMENTED"}]'
+run
+check "adr: feedback wins over approval" "$(st r58 adr_resume)" revise
+
+reset; issue 60 thedadams db:adr-review; pr 61; parked r60 60 61
+issue 1 thedadams db:building; issue 2 thedadams db:building; issue 3 thedadams db:building
+on 61 '.reviews += [{id: 16, user: {login: "thedadams"}, state: "COMMENTED"}]'
+run
+check "adr: a full factory makes the answered run wait" "$(st r60 status):$(labels_of 60)" "parked:db:adr-review"
+
+reset; issue 62 thedadams db:adr-review; pr 63; parked r62 62 63
+on 63 '.state = "closed"'
+run
+check "adr: a closed PR ends the run as failed" "$(st r62 status):$(st r62 outcome):$(labels_of 62)" "finished:fail:db:failed"
+
+reset; issue 64 thedadams db:adr-review; pr 65; parked r64 64 65
+issue 1 thedadams db:building; issue 2 thedadams db:building; issue 3 thedadams db:build
+run
+check "adr: a parked run holds no slot" "$(labels_of 3)" "db:building"
+
+reset; issue 66 thedadams db:adr-review; pr 67; parked r66 66 67
+OUT=$(bash "$FACTORY" start https://github.com/libarrie/libarrie/issues/66 2>&1); RC=$?
+check "adr: a parked run is still the issue's run" "$RC" 1
 
 # --- capacity ------------------------------------------------------------------------
 reset
@@ -203,6 +290,9 @@ check "manual: a second run for a running issue is refused" "$RC:$(runs)" "1:1"
 OUT=$(bash "$FACTORY" start https://github.com/acme/other/issues/6 --workflow bugfix --pr-mode draft 2>&1); RC=$?
 check "manual: --workflow bugfix" "$RC:$(run_of acme/other 6 | jq -r '.pr_mode + " " + .workflow')" "0:draft bugfix"
 OUT=$(bash "$FACTORY" start https://github.com/acme/other/issues/7 --workflow chores 2>&1); RC=$?
+check "manual: ADR review is off with no PR, or for a bug fix" "$(run_of acme/other 5 | jq -r .adr_review):$(run_of acme/other 6 | jq -r .adr_review)" "never:never"
+OUT=$(bash "$FACTORY" start https://github.com/acme/other/issues/8 2>&1)
+check "manual: and on for a feature with a PR" "$(run_of acme/other 8 | jq -r .adr_review)" always
 check "manual: an unknown workflow is refused" "$RC:$(run_of acme/other 7 | wc -c | tr -d ' ')" "1:0"
 OUT=$(bash "$FACTORY" start https://example.com/x 2>&1); RC=$?
 check "manual: not an issue URL is refused" "$RC" 1

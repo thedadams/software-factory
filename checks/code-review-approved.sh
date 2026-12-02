@@ -10,4 +10,5 @@ load_root
 run_dir=$(root_meta feature.run_dir)
 judge_review_round "$run_dir/code-review" feature.code_review.verdict approved changes_required \
   correctness design tests security
+require_adr_unchanged
 run_verify code-review

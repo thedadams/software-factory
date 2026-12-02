@@ -3,9 +3,10 @@
 # (my-city/formulas/feature-from-issue.toml), one worker box per run. A run
 # follows one of two workflows, recorded in its state as `workflow`:
 #
-#   feature: intake -> gate -> workspace -> plan -> design review loop
-#            -> implement (verified) -> code review loop -> publish
-#            -> report (always)
+#   feature: intake -> gate -> workspace -> plan (+ ADR) -> design review
+#            loop -> ADR review by a person (parked; revise <-> design
+#            review until approved) -> implement (verified) -> code
+#            review loop -> publish -> report (always)
 #   bugfix:  intake -> gate -> workspace -> reproduce (the bug shows)
 #            -> plan (root cause) -> design review loop
 #            -> fix (verified, the bug no longer shows) -> code review loop
@@ -37,6 +38,7 @@ gate          gate   1 gate-open
 workspace     agent  2 workspace-ready
 plan          agent  3 plan-ready
 design-review review 4 design-review-approved
+adr-review    human  1 -
 implement     agent  3 verify-build
 code-review   review 4 code-review-approved
 publish       agent  2 publish-recorded
@@ -52,6 +54,12 @@ fix           agent  3 verify-fix
 code-review   review 4 bugfix-code-review-approved
 publish       agent  2 publish-recorded
 "
+# The ADR review's own worker phases, which run inside the adr-review
+# phase rather than in order.
+SUB_PHASES="
+adr-publish   agent  2 adr-published
+adr-revise    agent  3 adr-revised
+"
 
 # use_workflow <feature|bugfix>: pick the run's phases, worker skill and
 # reviewers.
@@ -65,7 +73,7 @@ use_workflow() {
 }
 use_workflow feature
 
-phase_field() { awk -v p="$1" -v f="$2" '$1 == p { print $f }' <<<"$PHASE_TABLE"; }
+phase_field() { awk -v p="$1" -v f="$2" '$1 == p { print $f }' <<<"$PHASE_TABLE$SUB_PHASES"; }
 phase_names() { awk 'NF { print $1 }' <<<"$PHASE_TABLE"; }
 
 # The review phases: their reviewers (reviewers/<name>.md, each writing
@@ -115,7 +123,7 @@ ensure_box() {
       box_start "$BOX" || { fail_run start "cannot start kept box $BOX"; return 1; }
       box_tag "$BOX" "feature.run_id=$RUN" feature.phase=starting feature.status=running
     else
-      out=$(box_create "$RUN" "$repo" "$num" "$url" "$pr_mode" "$WORKFLOW" 2>&1) \
+      out=$(box_create "$RUN" "$repo" "$num" "$url" "$pr_mode" "$WORKFLOW" "$(rget "$RUN" adr_review | grep . || echo never)" 2>&1) \
         || { fail_run start "cannot create the worker box: $(tail -n 1 <<<"$out")"; return 1; }
       BOX=$out
       log "created box $BOX (discobox:///$BOX) for $url"
@@ -234,7 +242,8 @@ check_phase() {
   local phase=$1 check=$2 attempt=$3 rd out err rc tries=0
   rd=$(run_dir "$RUN"); out="$rd/check-$phase-$attempt.out"; err="$rd/check-$phase-$attempt.err"
   while :; do
-    FEATURE_REPRO_SHA256=$(rget "$RUN" repro_sha256) \
+    FEATURE_REPRO_SHA256=$(rget "$RUN" repro_sha256) FEATURE_ADR_SHA256=$(rget "$RUN" adr_sha256) \
+      FEATURE_ADR_REVIEW=$(rget "$RUN" adr_review | grep . || echo never) \
       run_check "$BOX" "$check" "$phase" "$attempt" "$out" "$err"; rc=$?
     case $rc in
       0|1) break ;;
@@ -336,9 +345,11 @@ run_lanes() {
 }
 
 # run_review_phase <phase>: rounds of reviews, fixes and the judging check.
+# A second argument raises the last round allowed, for the rounds that
+# follow an ADR revision.
 run_review_phase() {
   local phase=$1 max check fix attempt rc
-  max=$(phase_field "$phase" 3) check=$(phase_field "$phase" 4) fix=$(review_fix "$phase")
+  max=${2:-$(phase_field "$phase" 3)} check=$(phase_field "$phase" 4) fix=$(review_fix "$phase")
   attempt=$(rget "$RUN" "attempt.$phase"); attempt=${attempt:-1}
   while [ "$attempt" -le "$max" ]; do
     rset "$RUN" "attempt.$phase=$attempt"
@@ -362,6 +373,110 @@ run_review_phase() {
   done
   fail_run "$phase" "still blocked after $max rounds: $CHECK_REASON"
   return 1
+}
+
+# ------------------------------------------------------------------ ADR review
+
+adr_label() { printf '%s:%s' "${FEATURE_AUTO_LABEL_PREFIX:-db}" "$1"; }
+
+# park_for_review: hand the ADR to a person. The watermarks are the newest
+# review and comment on the PR now, the worker's own replies included, so
+# only what comes after counts as feedback. An approval label left from an
+# earlier round is removed: the person approves the revision they see.
+park_for_review() {
+  local url repo pr seen_r seen_c
+  url=$(rget "$RUN" pr_url) repo=$(rget "$RUN" repo); pr=${url##*/}
+  if ! seen_r=$(gh api "repos/$repo/pulls/$pr/reviews" --paginate --jq '.[].id' | sort -n | tail -n 1) \
+     || ! seen_c=$(gh api "repos/$repo/issues/$pr/comments" --paginate --jq '.[].id' | sort -n | tail -n 1); then
+    fail_run adr-review "cannot read the reviews of $url"; return 1
+  fi
+  gh api -X DELETE "repos/$repo/issues/$pr/labels/$(adr_label adr-approved)" >/dev/null 2>&1
+  # Give up the run's slot, unless this factory's poller did not start it.
+  if gh issue view "$(rget "$RUN" url)" --json labels --jq '.labels[].name' 2>/dev/null | grep -qxF "$(adr_label building)"; then
+    gh issue edit "$(rget "$RUN" url)" --remove-label "$(adr_label building)" --add-label "$(adr_label adr-review)" >/dev/null \
+      || log "could not relabel the issue $(adr_label adr-review); it keeps its slot"
+  fi
+  rset "$RUN" status=parked adr_step=parked "adr_seen_review=${seen_r:-0}" "adr_seen_comment=${seen_c:-0}" \
+    "parked_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  box_tag "$BOX" feature.status=adr-review
+  box_stop "$BOX" || log "could not stop box $BOX"
+  log "parked for ADR review: $url (the box is stopped; comment on the PR, or add $(adr_label adr-approved) to it)"
+}
+
+# adr_feedback <round>: write the person's new reviews and comments into
+# the box, as <run>/adr-review/round-<n>/feedback.md, and the ids that each
+# need an answer as ids.txt. The lead fetches them, so the worker reads
+# only what the poll accepted from allowlisted users.
+adr_feedback() {
+  local round=$1 url repo pr rid cid md="" ids="" out dir
+  url=$(rget "$RUN" pr_url) repo=$(rget "$RUN" repo); pr=${url##*/}
+  dir="$RUN_HOME_DIR/adr-review/round-$round"
+  for rid in $(rget "$RUN" adr_new_reviews); do
+    out=$(gh api "repos/$repo/pulls/$pr/reviews/$rid" \
+      --jq '"## Review \(.id) by \(.user.login) (\(.state))\n\n\(.body // "")\n"') || return 1
+    md+="$out"$'\n'
+    [ -n "$(gh api "repos/$repo/pulls/$pr/reviews/$rid" --jq '.body // ""')" ] && ids+="review $rid"$'\n'
+    # shellcheck disable=SC2016 # the backticks are Markdown, inside jq
+    out=$(gh api "repos/$repo/pulls/$pr/reviews/$rid/comments" --paginate \
+      --jq '.[] | "### Comment \(.id) on \(.path):\(.line // .original_line // "?")\n\n```diff\n\(.diff_hunk // "")\n```\n\n\(.body)\n"') || return 1
+    md+="$out"$'\n'
+    ids+=$(gh api "repos/$repo/pulls/$pr/reviews/$rid/comments" --paginate --jq '.[] | "review-comment \(.id)"')$'\n'
+  done
+  for cid in $(rget "$RUN" adr_new_comments); do
+    out=$(gh api "repos/$repo/issues/comments/$cid" --jq '"## Comment \(.id) by \(.user.login)\n\n\(.body)\n"') || return 1
+    md+="$out"$'\n'; ids+="comment $cid"$'\n'
+  done
+  printf '%s' "$md" | box_put "$BOX" "$dir/feedback.md" || return 1
+  { grep . <<<"$ids" || true; } | box_put "$BOX" "$dir/ids.txt" || return 1
+  wstate_set "$BOX" "feature.adr.round=$round" >/dev/null
+}
+
+# run_adr_review: the person's review of the ADR. Publish it in a draft PR
+# and park (exit 2). When the poll resumes the run: on feedback, revise the
+# ADR, put it through the design reviewers again, republish, and park
+# again; on approval, carry on. adr_step remembers where it got to.
+run_adr_review() {
+  local step start round
+  while :; do
+    step=$(rget "$RUN" adr_step)
+    case $step in
+      ""|publish)
+        rset "$RUN" adr_step=publish
+        run_agent_phase adr-publish || return 1
+        rset "$RUN" "adr_sha256=$(wstate_get "$BOX" feature.adr.sha256)" "pr_url=$(wstate_get "$BOX" feature.pr_url)" \
+          attempt.adr-publish= attempt.adr-revise=
+        park_for_review || return 1
+        return 2 ;;
+      parked)
+        case $(rget "$RUN" adr_resume) in
+          approved|revise)
+            box_start "$BOX" || { fail_run adr-review "cannot start box $BOX"; return 1; }
+            box_tag "$BOX" feature.status=running
+            box_wait "$BOX" 20s >/dev/null || log "the harness did not report ready; carrying on" ;;
+          *) log "parked, with no decision to resume on"; return 2 ;;
+        esac
+        if [ "$(rget "$RUN" adr_resume)" = approved ]; then
+          rset "$RUN" adr_resume= adr_step=approved
+          log "ADR approved; implementing it"
+          return 0
+        fi
+        round=$(( $(rget "$RUN" adr_round | grep . || echo 0) + 1 ))
+        adr_feedback "$round" || { fail_run adr-review "cannot fetch the review feedback"; return 1; }
+        rset "$RUN" "adr_round=$round" adr_resume= adr_step=revise
+        log "ADR review round $round: revising" ;;
+      revise)
+        run_agent_phase adr-revise || return 1
+        # The revision goes through the design reviewers before the person
+        # sees it, with a fresh budget of rounds.
+        start=$(( $(rget "$RUN" attempt.design-review | grep . || echo 0) + 1 ))
+        rset "$RUN" "attempt.design-review=$start" "adr_review_max=$((start + $(phase_field design-review 3) - 1))" adr_step=review ;;
+      review)
+        run_review_phase design-review "$(rget "$RUN" adr_review_max)" || return 1
+        rset "$RUN" adr_step=publish ;;
+      approved) return 0 ;;
+      *) fail_run adr-review "unknown ADR review step '$step'"; return 1 ;;
+    esac
+  done
 }
 
 # ------------------------------------------------------------------ report
@@ -426,12 +541,13 @@ report_run() {
 
 # drive <run-id>: drive one run to the end. Safe to run again after a stop.
 drive() {
-  local phase started=0 kind
+  local phase started=0 kind rc
   RUN=$1
   [ -d "$(run_dir "$RUN")" ] || die "no run $RUN"
   # shellcheck disable=SC2034 # LOG_TAG is read by log() in lib/common.sh
   LOG_FILE="$(run_dir "$RUN")/drive.log" LOG_TAG="drive $RUN"
   [ "$(rget "$RUN" status)" = finished ] && { log "already finished"; return 0; }
+  [ "$(rget "$RUN" status)" = parked ] && { log "parked for ADR review; the poll resumes it"; return 0; }
   use_workflow "$(rget "$RUN" workflow | grep . || echo feature)" || die "run $RUN has an unknown workflow '$(rget "$RUN" workflow)'"
   BOX=""
   if [ -z "$(rget "$RUN" outcome)" ] && ensure_box; then
@@ -445,7 +561,13 @@ drive() {
       if [ "$phase" = publish ] && [ "$(rget "$RUN" pr_mode)" = none ]; then
         log "publish skipped: pr_mode none"; continue
       fi
+      if [ "$kind" = human ] && [ "$(rget "$RUN" adr_review)" != always ]; then
+        log "$phase skipped: ADR review is off for this run"; continue
+      fi
       case $kind in
+        human) run_adr_review; rc=$?
+               [ "$rc" = 2 ] && return 0   # parked: no report until it ends
+               [ "$rc" = 0 ] || break ;;
         gate) run_gate || break ;;
         agent) run_agent_phase "$phase" || break ;;
         review) run_review_phase "$phase" || break ;;

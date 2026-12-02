@@ -8,6 +8,13 @@ version control.
 
 - Read `feature.plan_path` (approved), `feature.intake.path`, and every
   file in `feature.conventions`.
+- If there is an ADR (`feature.adr.repo_path`), a person reviewed and
+  approved it. Read it, and the review rounds in
+  `<feature.run_dir>/adr-review/`. The implementation must follow it.
+  Never edit the ADR: the check refuses a changed one. If building it
+  shows that the approved decision cannot work, stop the phase for a
+  person (see the skill's "When a person must decide") and say what
+  breaks, rather than deviating from it.
 - If `feature.verify.status` is `fail`, an earlier attempt did not pass the
   build gate. Read `feature.verify.last_log` first and fix what it reports.
   The gate's message is also in this phase's feedback file. If
@@ -22,7 +29,8 @@ version control.
 ## Build it
 
 - Implement the plan's `## Changes`. Deviate only when the plan turns out
-  to be wrong, and record each deviation and its reason.
+  to be wrong, and record each deviation and its reason. A deviation that
+  contradicts the approved ADR is not allowed; stop instead.
 - Add or update the tests named in the plan's `## Test plan`, so that every
   AC has a test that fails without your change.
 - Update docs, changelog, and help text where this repo keeps them.

@@ -134,7 +134,7 @@ case $phase in
     fi
     git checkout -q -b feature/1-x origin/main 2>/dev/null || git checkout -q feature/1-x
     "$STUB_RS" set feature.base_branch=main feature.branch=feature/1-x "feature.work_dir=$WORK" \
-      "feature.verify_command=test -f feature.txt" feature.conventions=none feature.step.workspace=pass ;;
+      "feature.verify_command=${STUB_VERIFY:-test -f feature.txt}" feature.conventions=none feature.step.workspace=pass ;;
   plan)
     if [ ! -f "$d/limited" ]; then
       touch "$d/limited"; echo plan >"$d/pending"
@@ -148,7 +148,21 @@ case $phase in
       printf '%s\n' "## Problem" "## Acceptance criteria" "## Approach" "## Changes" "## Alternatives considered" \
         "## Test plan" "## Security considerations" "## Risks and rollback" "## Out of scope" >"$RUN_DIR/plan.md"
     fi
+    if [ "${FEATURE_ADR_REVIEW:-never}" = always ]; then
+      printf '# 1. X\nStatus: Accepted\n## Context\n## Decision\n## Alternatives\n## Consequences\n' >"$RUN_DIR/adr.md"
+      "$STUB_RS" set "feature.adr_path=$RUN_DIR/adr.md" feature.adr.repo_path=docs/adr/0001-x.md
+    fi
     "$STUB_RS" set "feature.plan_path=$RUN_DIR/plan.md" feature.step.plan=pass ;;
+  adr-publish)
+    rel=$("$STUB_RS" get feature.adr.repo_path); mkdir -p "$(dirname "$rel")"; cp "$RUN_DIR/adr.md" "$rel"
+    git add "$rel"; git commit -q -m "docs(adr): x" >/dev/null 2>&1
+    git push -q -u origin feature/1-x 2>/dev/null
+    "$STUB_RS" set feature.pr_url=https://github.com/acme/widget/pull/9 feature.step.adr-publish=pass ;;
+  adr-revise)
+    r=$("$STUB_RS" get feature.adr.round); rd="$RUN_DIR/adr-review/round-$r"
+    echo "- revised in round $r" >>"$RUN_DIR/adr.md"
+    while read -r kind id; do printf '## %s %s\nDone.\n' "$kind" "$id"; done <"$rd/ids.txt" >"$rd/response.md"
+    "$STUB_RS" set feature.step.adr-revise=pass ;;
   reproduce)
     # The bug: feature.txt is missing. Attempt 1 writes a reproduction that
     # does not show it; attempt 2 reads the feedback and gets it right.
@@ -214,6 +228,13 @@ echo "$*" >>"$STUB_BOXES/gh.log"
 case "$1 $2" in
   "issue view") echo "${STUB_LABEL:-db:building}" ;;
   "issue edit") ;;
+  api\ *)
+    # api [-X METHOD] <path> [--paginate] [--jq <filter>]: the answer is
+    # $STUB_BOXES/api/<path with / as _>.json, or [] when there is none.
+    shift; [ "$1" = -X ] && shift 2
+    f="$STUB_BOXES/api/${1//\//_}.json"; q=.
+    while [ $# -gt 0 ]; do [ "$1" = --jq ] && q=$2; shift; done
+    if [ -f "$f" ]; then jq -r "$q" "$f"; else echo '[]' | jq -r "$q"; fi ;;
   *) echo "stub gh: unsupported: $*" >&2; exit 2 ;;
 esac
 EOF
@@ -221,7 +242,8 @@ chmod +x "$T/bin/"*
 
 export PATH="$T/bin:$PATH" STUB_BOXES="$T/boxes" STUB_ORIGIN="$T/origin.git" STUB_RS="$RS" \
   FACTORY_STATE="$T/state" FACTORY_ENV=/dev/null FACTORY_SLEEP=true FACTORY_NOW=1764590400 \
-  FACTORY_INSTALL_JJ=0 FEATURE_VCS=git FEATURE_VERIFY_EACH_COMMIT=1 TYPESAFE_API_KEY=test-key
+  FACTORY_INSTALL_JJ=0 FEATURE_VCS=git FEATURE_VERIFY_EACH_COMMIT=1 TYPESAFE_API_KEY=test-key \
+  FEATURE_ADR_REVIEW=never
 
 PASS=0 FAILED=0
 check() { # check <name> <actual> <expected>
@@ -362,8 +384,49 @@ BID3=$(bash "$FACTORY" start https://github.com/acme/widget/issues/5 --workflow 
 drive "$BID3"
 check "bugfix: a kept feature box for the same issue is not reused" "$(st "$BID3" box | grep -vxc "$B5")" 1
 
+# --- a feature run with ADR review -------------------------------------------------
+: >"$T/boxes/gh.log"; mkdir -p "$T/boxes/api"
+export STUB_VERIFY=true   # the ADR commits come before the code
+AID=$(FEATURE_ADR_REVIEW=always bash "$FACTORY" start https://github.com/acme/widget/issues/10 2>/dev/null)
+drive "$AID"; AB=$(st "$AID" box); ARUN="$T/boxes/$AB/home/feature-run"
+check "adr: the run parks for a person" "$(st "$AID" status):$(st "$AID" phase):$(st "$AID" adr_step)" "parked:adr-review:parked"
+check "adr: plan, design review, then publish" "$(tr '\n' ' ' <"$T/boxes/$AB/phases")" \
+  "intake:1 workspace:1 plan:1 plan:1 design-revise:1 design-revise:2 adr-publish:1 "
+check "adr: the box gets the setting" "$(grep -c '^FEATURE_ADR_REVIEW=always$' "$T/boxes/$AB/env")" 1
+check "adr: the ADR is on the pushed branch" "$(git --git-dir="$T/origin.git" show feature/1-x:docs/adr/0001-x.md | head -n 1)" "# 1. X"
+check "adr: the run gives up its slot" "$(grep -c -- '--remove-label db:building --add-label db:adr-review' "$T/boxes/gh.log")" 1
+check "adr: the box is stopped while it waits" "$(cat "$T/boxes/$AB/status"):$(tag_of "$AB" feature.status)" "stopped:adr-review"
+check "adr: an old approval label is cleared" "$(grep -c 'api -X DELETE repos/acme/widget/issues/9/labels/db:adr-approved' "$T/boxes/gh.log")" 1
+SHA1=$(st "$AID" adr_sha256)
+drive "$AID"
+check "adr: driving a parked run does nothing" "$(grep -c 'parked for ADR review; the poll resumes it' <<<"$OUT"):$(wc -l <"$T/boxes/$AB/phases" | tr -d ' ')" "1:7"
+
+# The person reviews; the poll resumes the run to revise.
+printf '{"id":501,"user":{"login":"thedadams"},"state":"COMMENTED","body":"Use JSON."}' >"$T/boxes/api/repos_acme_widget_pulls_9_reviews_501.json"
+printf '[{"id":7001,"path":"docs/adr/0001-x.md","line":3,"body":"Why not streaming?","diff_hunk":"@@ -1 +1 @@"}]' >"$T/boxes/api/repos_acme_widget_pulls_9_reviews_501_comments.json"
+printf '{"id":601,"user":{"login":"thedadams"},"body":"Add a flag too."}' >"$T/boxes/api/repos_acme_widget_issues_comments_601.json"
+rset_t() { local f="$T/state/runs/$1/state.json"; shift; jq -n --slurpfile s "$f" '$s[0] + $ARGS.named' "$@" >"$f.tmp" && mv "$f.tmp" "$f"; }
+rset_t "$AID" --arg status running --arg adr_resume revise --arg adr_new_reviews 501 --arg adr_new_comments 601
+drive "$AID"
+check "adr: revise, review again, republish, park again" "$(tr '\n' ' ' <"$T/boxes/$AB/phases")" \
+  "intake:1 workspace:1 plan:1 plan:1 design-revise:1 design-revise:2 adr-publish:1 adr-revise:1 design-revise:3 adr-publish:1 "
+check "adr: the person's words reach the worker" "$(grep -c -e 'Use JSON.' -e 'Why not streaming?' -e 'Add a flag too.' "$ARUN/adr-review/round-1/feedback.md")" 3
+check "adr: every item to answer is listed" "$(tr '\n' ',' <"$ARUN/adr-review/round-1/ids.txt")" "review 501,review-comment 7001,comment 601,"
+check "adr: the revision went through the design reviewers again" "$(reviews "$ARUN/design-review/attempt-3" architecture testing security)" 3
+check "adr: the revised ADR is pushed" "$(git --git-dir="$T/origin.git" show feature/1-x:docs/adr/0001-x.md | tail -n 1)" "- revised in round 1"
+check "adr: parked again, with the new ADR's hash" "$(st "$AID" status):$([ "$(st "$AID" adr_sha256)" != "$SHA1" ] && echo new)" "parked:new"
+
+# The person approves.
+rset_t "$AID" --arg status running --arg adr_resume approved
+drive "$AID"
+check "adr: approved, the run implements and finishes" "$(st "$AID" outcome):$(tail -n 4 "$T/boxes/$AB/phases" | tr '\n' ' ')" \
+  "pass:implement:1 code-fix:1 publish:1 report:1 "
+check "adr: the checks after approval (implement, code review, publish) get the approved ADR's hash" \
+  "$(grep -c "FEATURE_ADR_SHA256=$(st "$AID" adr_sha256)" "$T/boxes/calls.log")" 3
+unset STUB_VERIFY
+
 # --- status --------------------------------------------------------------------------
-check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 11
+check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 12
 check "status: shows each run's workflow" "$(bash "$FACTORY" status | grep -c ' bugfix ')" 3
 
 echo

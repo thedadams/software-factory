@@ -22,7 +22,8 @@ Include:
   lead's message and the last values of `feature.design_review.verdict`,
   `feature.code_review.verdict`, and `feature.verify.status`)
 - the branch and PR URL, and this box's address (`$DISCOBOX_ADDRESS`)
-- review round counts
+- review round counts, including the person's ADR review rounds
+  (`<feature.run_dir>/adr-review/`)
 - how each review verdict was judged (`feature.design_review.verdict.judged`
   and `feature.code_review.verdict.judged`: lane, decision, judge, and
   probability) and the intake consistency judgment

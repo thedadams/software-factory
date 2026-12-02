@@ -376,6 +376,47 @@ run_repro() {
   esac
 }
 
+# ------------------------------------------------------------------ ADR
+#
+# The feature workflow's ADR: written in <run_dir>/adr.md, reviewed there by
+# the design reviewers, then published into the clone at
+# feature.adr.repo_path and reviewed by a person in a draft PR. When the
+# person approves it, the lead keeps its hash (as for the bugfix
+# reproduction) and hands it to the implement and code review checks as
+# FEATURE_ADR_SHA256, so the code is built against the ADR that was
+# approved.
+
+# shellcheck disable=SC2034 # read by plan-ready.sh
+ADR_REVIEW=${FEATURE_ADR_REVIEW:-never}
+
+# file_sum <file>: the file's sha256.
+file_sum() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
+
+# adr_repo_file: the ADR's absolute path in the clone, after checking that
+# feature.adr.repo_path is a plain relative path.
+adr_repo_file() {
+  local rel work
+  rel=$(root_meta feature.adr.repo_path) work=$(root_meta feature.work_dir)
+  [ -n "$rel" ] || fail "feature.adr.repo_path is not set"
+  case "/$rel/" in //*|*/../*|*/./*) fail "feature.adr.repo_path must be a relative path inside the repository, got '$rel'" ;; esac
+  case "$rel" in *.md) ;; *) fail "feature.adr.repo_path must name a .md file, got '$rel'" ;; esac
+  [ -n "$work" ] && [ -d "$work" ] || fail "feature.work_dir is missing: '$work'"
+  printf '%s/%s' "$work" "$rel"
+}
+
+# require_adr_unchanged: the ADR in the clone is the one the person
+# approved. A no-op when there was no ADR review.
+require_adr_unchanged() {
+  local file
+  [ -n "${FEATURE_ADR_SHA256:-}" ] || return 0
+  file=$(adr_repo_file) || exit
+  [ -f "$file" ] || fail "the approved ADR is gone from $file; restore it"
+  [ "$(file_sum "$file")" = "$FEATURE_ADR_SHA256" ] \
+    || fail "the ADR at $file changed after a person approved it. Restore it exactly; if the approved decision cannot be built, stop the phase for a person instead of changing it"
+}
+
 # ------------------------------------------------------------------ judging
 #
 # Unchanged: closed yes/no judgments go to TypeSafe's Jev model first, and

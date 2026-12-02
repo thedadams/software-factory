@@ -6,9 +6,12 @@ labelled `db:build` and drives one **worker box** per issue through the same
 phases, reviews and checks as before:
 
 ```
-intake -> gate -> workspace -> plan -> design review loop
+intake -> gate -> workspace -> plan (+ ADR) -> design review loop
+-> ADR review by you (revise <-> design review, until you approve)
 -> implement (verified) -> code review loop -> publish -> report (always)
 ```
+
+The ADR review is new here. See [ADR review](#adr-review).
 
 The second is `bugfix-from-issue`, for issues that also carry the `bug`
 label. It reproduces the bug, fixes it with the smallest change that works
@@ -58,7 +61,7 @@ Nothing here has been started yet. See [Starting it](#starting-it).
    runs in flight. An issue whose label was added by anyone else is left
    alone: no run and no label change. The rest is unchanged from Gas City
    except the prefix: `db:` instead of `gc:`.
-   The poller creates the five `db:*` labels in each repository the first
+   The poller creates the seven `db:*` labels in each repository the first
    time it finds a `db:build` issue there.
 2. **Box.** The lead creates a worker box from the repository:
    - its harness starts with no prompt;
@@ -84,6 +87,7 @@ Nothing here has been started yet. See [Starting it](#starting-it).
    | workspace | 2 | `workspace-ready` | `workspace.md` |
    | plan | 3 | `plan-ready` | `plan.md` |
    | design review | 4 rounds | `design-review-approved` (Jev) | lanes, then `design-revise.md` |
+   | ADR review | until you approve | `adr-published`, `adr-revised` (new) | `adr-publish.md`, `adr-revise.md` |
    | implement | 3 | `verify-build` (each commit) | `implement.md` |
    | code review | 4 rounds | `code-review-approved` (Jev + verify) | lanes, then `code-fix.md` |
    | publish | 2 | `publish-recorded` (new) | `publish.md` |
@@ -105,6 +109,53 @@ Nothing here has been started yet. See [Starting it](#starting-it).
 
    No worker box is left running once its run is done, whether it
    finished, failed, or stopped to ask a person.
+
+## ADR review
+
+With `FEATURE_ADR_REVIEW=always` (the default), you review and approve
+each feature's architecture decision record before any code is written.
+The automated design review always comes first, so the ADR you see has
+already been through it.
+
+1. **Plan.** The plan phase writes `adr.md` in the run directory beside
+   `plan.md`. It follows the repository's ADR directory, numbering and
+   template, or uses `docs/adr/0001-<slug>.md` if there are none. Its
+   sections are Context, Decision, Alternatives and Consequences. The
+   design reviewers read it with the plan.
+2. **Publish and park.** `adr-publish` commits only the ADR, pushes the
+   branch, and opens a **draft PR** whose description summarizes the plan.
+   The lead then:
+   - swaps `db:building` for `db:adr-review` on the issue, so the run holds
+     no slot while it waits;
+   - removes any `db:adr-approved` left on the PR from an earlier round;
+   - stops the box.
+3. **You review** the ADR in the PR: comment on its lines and submit the
+   review, or comment on the PR. Each poll checks parked runs:
+   - **Feedback** (a submitted review or a PR comment from an allowlisted
+     user, newer than the park) resumes the run when a slot is free. The
+     lead puts your words in the box (`adr-review/round-<n>/feedback.md`),
+     and `adr-revise` answers every item by its id and revises the ADR and
+     the plan. Then the design reviewers review the revision, with a fresh
+     budget of rounds. `adr-publish` pushes it, replies in your review
+     threads, and the run parks again.
+   - **Approval** is `db:adr-approved` on the PR, added by an allowlisted
+     user. With the same account for you and the factory, GitHub won't let
+     you approve your own PR, so the label is the way. An approving review
+     from an allowlisted user also counts, if the factory uses a separate
+     account. Feedback wins over approval, so you always approve the
+     revision you've seen.
+   - **A closed PR or issue** ends the run as `db:failed`.
+4. **Implement.** The lead keeps the approved ADR's hash in its own state,
+   as it does for the bugfix reproduction. The implement and code review
+   checks refuse an ADR that changed afterwards. If the approved decision
+   turns out not to work, the worker stops and asks rather than deviating.
+   The code lands in the same PR, which publish marks ready.
+
+Only allowlisted users' reviews, comments and labels reach the worker, so
+nobody else can steer a run through its PR. Runs with
+`FEATURE_AUTO_PR_MODE=none` have no PR to hold the ADR, and skip the
+review. Bugfix runs don't have one either. `FEATURE_ADR_REVIEW=never`
+turns it off.
 
 ## The bugfix workflow
 
@@ -215,7 +266,9 @@ Not done yet. When you want to:
    (F4):
    - GitHub use, `roles/github-lead.json`: reading issues and moving labels.
    - GitHub delegation, `roles/github-worker.json`: what the lead binds to
-     each worker.
+     each worker. It includes replying in a PR's review threads, for ADR
+     review; a lead approved before that was added needs this delegation
+     approved again.
    - TypeSafe delegation: `api.typesafe.ai` only.
 5. **Decide whether to keep the Gas City poller.** The two factories use
    different labels (`gc:build` and `db:build`), so they can run side by
@@ -244,6 +297,7 @@ environment wins.
 |---|---|---|
 | `FEATURE_AUTO_REPOS` | `libarrie/libarrie` | `FEATURE_AUTO_RIGS` (rig names) |
 | `FEATURE_AUTO_ALLOW`, `_MAX_ACTIVE`, `_PR_MODE` | `thedadams`, `3`, `ready` | unchanged |
+| `FEATURE_ADR_REVIEW` | `always` | new: `always` or `never`; see [ADR review](#adr-review) |
 | `FEATURE_AUTO_BUG_LABEL` | `bug` | new: an issue with this label too runs the bugfix workflow; empty means always the feature workflow |
 | `FEATURE_AUTO_LABEL_PREFIX` | `db` | was `gc`: separate labels, so the two factories never take each other's issues |
 | `FACTORY_POLL_INTERVAL` | `900` | the order's `interval = "15m"` |
@@ -305,6 +359,10 @@ What `drive.test.sh` exercises:
   taken to the issue with the box stopped; a worker that records a decision
   for a person.
 - **Labels:** a manual run whose labels are left alone.
+- **ADR review:** a run that parks for review, revises after a round of
+  feedback (back through the design reviewers), parks again, then
+  implements once approved. `poll.test.sh` covers what resumes a parked
+  run: whose feedback and labels count, capacity, and closed PRs.
 - **Bug fixes:** a full bugfix run, including a reproduction that doesn't
   show the bug at first; a fix that edits the frozen reproduction; a bugfix
   run that doesn't reuse a feature run's kept box.

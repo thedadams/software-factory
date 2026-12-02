@@ -16,11 +16,11 @@
 DISCOBOX=${DISCOBOX:-discobox}
 RUN_HOME_DIR=feature-run   # the worker's run directory, under its home
 
-# box_create <run-id> <repo> <number> <issue-url> <pr-mode> <workflow>:
-# create the worker box with no prompt (its harness starts idle), and print
-# its id.
+# box_create <run-id> <repo> <number> <issue-url> <pr-mode> <workflow>
+# <adr-review>: create the worker box with no prompt (its harness starts
+# idle), and print its id.
 box_create() {
-  local id=$1 repo=$2 num=$3 url=$4 pr_mode=$5 workflow=${6:-feature} out box args=()
+  local id=$1 repo=$2 num=$3 url=$4 pr_mode=$5 workflow=${6:-feature} adr=${7:-never} out box args=()
   args=(run -d -o json
     --description "$workflow-from-issue for $url (run $id)"
     --tag feature.run --tag "feature.run_id=$id" --tag "feature.repo=$repo"
@@ -34,6 +34,7 @@ box_create() {
     -e "FEATURE_REQUIRED_LABELS=${FEATURE_REQUIRED_LABELS:-}"
     -e "FEATURE_ISSUE_COMMENTS=${FEATURE_ISSUE_COMMENTS:-true}"
     -e "FEATURE_WORKFLOW=$workflow"
+    -e "FEATURE_ADR_REVIEW=$adr"
     -e "FEATURE_RUN_ID=$id")
   # GitHub: the worker's role, narrowed to this repository. TypeSafe: only
   # its API host. The lead can bind only what it was delegated.
@@ -144,7 +145,8 @@ run_check() {
   { cat "$FACTORY_DIR/checks/lib.sh"; echo; tail -n +2 "$FACTORY_DIR/checks/$check.sh"; } \
     | "$DISCOBOX" exec "$b" -- env \
         FEATURE_PHASE="$phase" FEATURE_ATTEMPT="$attempt" \
-        FEATURE_REPRO_SHA256="${FEATURE_REPRO_SHA256:-}" \
+        FEATURE_REPRO_SHA256="${FEATURE_REPRO_SHA256:-}" FEATURE_ADR_SHA256="${FEATURE_ADR_SHA256:-}" \
+        FEATURE_ADR_REVIEW="${FEATURE_ADR_REVIEW:-never}" \
         FEATURE_VERIFY_EACH_COMMIT="${FEATURE_VERIFY_EACH_COMMIT:-0}" \
         FEATURE_JUDGE="${FEATURE_JUDGE:-auto}" FEATURE_JEV_MODEL="${FEATURE_JEV_MODEL:-jev-1.14.0}" \
         FEATURE_JUDGE_ACCEPT="${FEATURE_JUDGE_ACCEPT:-0.8}" FEATURE_JUDGE_REJECT="${FEATURE_JUDGE_REJECT:-0.2}" \

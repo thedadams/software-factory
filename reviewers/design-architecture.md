@@ -12,6 +12,16 @@ the files in `feature.conventions`. Judge only design:
 - Is backward compatibility preserved, or is every break called out?
 - Is something simpler available that was not considered?
 
+## The ADR and the person's review
+
+If `feature.adr_path` is set, review the ADR with the plan: the two must
+agree, and the ADR must state the decision clearly enough for a person to
+approve it. If `<feature.run_dir>/adr-review/` holds earlier rounds, a
+person has already reviewed the ADR: read their feedback and the
+worker's responses. The decisions they asked for are settled. Do not flag
+them as findings unless one is unsafe or wrong (a security hole, broken
+behavior); then say so as a blocker, so the person sees it.
+
 ## Inputs
 
 You are a fresh, headless Claude Code session started by the factory's lead

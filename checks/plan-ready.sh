@@ -8,4 +8,10 @@ load_root
 # The plan exists and has every section reviewers rely on.
 plan=$(require_file feature.plan_path) || exit
 require_headings "$plan" "Problem" "Acceptance criteria" "Approach" "Changes" "Alternatives considered" "Test plan" "Security considerations" "Risks" "Out of scope"
+if [ "$ADR_REVIEW" = always ]; then
+  adr=$(require_file feature.adr_path) || exit
+  require_headings "$adr" "Context" "Decision" "Alternatives" "Consequences"
+  adr_repo_file >/dev/null || exit
+  echo "ADR ready: $adr (for $(root_meta feature.adr.repo_path))"
+fi
 echo "plan ready: $plan"

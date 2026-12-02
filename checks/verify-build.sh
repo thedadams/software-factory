@@ -6,4 +6,5 @@
 load_root
 
 # The build gate for the implement phase.
+require_adr_unchanged
 run_verify implement
