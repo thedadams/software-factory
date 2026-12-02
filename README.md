@@ -259,6 +259,13 @@ Not done yet. When you want to:
    discobox run -d -H shell --discobox-api --tag factory.lead .
    discobox rename <the new box> software-factory
    ```
+   - With the beta channel (`brew install discobox-ai/tap/discobox-dev`),
+     run `DISCOBOX=discobox-dev bin/start-lead --yes`, and use
+     `discobox-dev` for the commands below. Inside the boxes nothing
+     changes: their `discobox` comes from whichever server you run.
+   - Detach from the lead's shell rather than exiting it. Since discobox
+     v0.20.0, a box powers down when its primary terminal's shell exits,
+     and the factory stops with it.
    - The shell harness means no agent runs in the lead.
    - `.discobox/services/10-factory.sh` starts `bin/factory serve` at boot.
 4. **Ask for the lead's credentials.** In the lead box's shell, run

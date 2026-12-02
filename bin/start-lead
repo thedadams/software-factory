@@ -16,13 +16,20 @@
 #   2. After the lead starts, open its shell and run bin/request-access to
 #      ask for the lead's own GitHub use and both delegations; approve them
 #      in the console's inbox (F4).
+#
+# DISCOBOX names the client to use, as in lib/box.sh: for the beta channel,
+# DISCOBOX=discobox-dev bin/start-lead --yes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+DISCOBOX=${DISCOBOX:-discobox}
+command -v "$DISCOBOX" >/dev/null 2>&1 \
+  || { echo "$DISCOBOX is not on PATH; set DISCOBOX to the discobox client to use (discobox or discobox-dev)" >&2; exit 1; }
 
 [ -z "$(git status --porcelain 2>/dev/null)" ] \
   || echo "warning: uncommitted changes stay behind; only committed history goes into the box" >&2
 
-cmd=(discobox run -d -H shell --discobox-api --tag factory.lead
+cmd=("$DISCOBOX" run -d -H shell --discobox-api --tag factory.lead
   --description "Software factory lead: polls build labels and drives worker boxes"
   .)
 
@@ -31,11 +38,11 @@ if [ "${1:-}" != --yes ]; then
   printf '  %q' "${cmd[@]}"; echo
   exit 0
 fi
-existing=$(discobox ls -q --tag factory.lead 2>/dev/null | head -n 1)
-[ -z "$existing" ] || { echo "a lead box already exists: $existing (discobox ls --tag factory.lead)" >&2; exit 1; }
+existing=$("$DISCOBOX" ls -q --tag factory.lead 2>/dev/null | head -n 1)
+[ -z "$existing" ] || { echo "a lead box already exists: $existing ($DISCOBOX ls --tag factory.lead)" >&2; exit 1; }
 "${cmd[@]}"
 # This discobox's `run` takes no --name, so name it afterwards; the
 # README's commands reach it by this name.
-lead=$(discobox ls -q --tag factory.lead | head -n 1)
+lead=$("$DISCOBOX" ls -q --tag factory.lead | head -n 1)
 [ -n "$lead" ] || { echo "the lead box was not created" >&2; exit 1; }
-discobox rename "$lead" software-factory
+"$DISCOBOX" rename "$lead" software-factory
