@@ -250,8 +250,8 @@ Not done yet. When you want to:
    directory, and push it if you want the lead to track a remote.
 2. **Create the two project secrets** the workers are given:
    ```sh
-   discobox secret create github ...     # a GitHub token (a bot account is best)
-   discobox secret create typesafe ...   # the TypeSafe API key
+   discobox secret create factory-github ...     # a GitHub token (a bot account is best)
+   discobox secret create factory-typesafe ...   # the TypeSafe API key
    ```
 3. **Create the lead box.** `bin/start-lead` prints the command; run it with
    `--yes`:
@@ -338,7 +338,7 @@ environment wins.
 | `FEATURE_VERIFY_EACH_COMMIT` | `1` | `feature-from-issue.env` |
 | `FEATURE_JUDGE`, `FEATURE_JEV_MODEL`, `FEATURE_JUDGE_ACCEPT`, `_REJECT`, `_FALLBACK_MODEL` | `auto`, `jev-1.14.0`, `0.8`, `0.2`, `haiku` | unchanged |
 | `FACTORY_HARNESS`, `FACTORY_POOL` | `claude-code`, project default | new: the worker box (its size is the pool's) |
-| `FACTORY_GITHUB_SECRET`, `FACTORY_TYPESAFE_SECRET` | `github`, `typesafe` | new: project secret names (empty binds none) |
+| `FACTORY_GITHUB_SECRET`, `FACTORY_TYPESAFE_SECRET` | `factory-github`, `factory-typesafe` | new: project secret names (empty binds none) |
 | `FACTORY_REVIEW_MODEL` | Claude Code's default | new: the reviewer lanes |
 | `FACTORY_LIMIT_GRACE`, `FACTORY_LIMIT_FALLBACK` | `120`, `18300` | `SESSION_WAKE_GRACE`, `_FALLBACK` |
 | `FACTORY_TURN_IDLE`, `FACTORY_MAX_NUDGES` | `30m`, `6` | `SESSION_WAKE_IDLE` (15m), `_MAX_NUDGES` |

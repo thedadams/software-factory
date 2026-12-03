@@ -26,7 +26,7 @@ FACTORY_DIR=$(cd "$(dirname "$0")/.." && pwd)
 repos=${FEATURE_AUTO_REPOS:-}
 [ -n "$repos" ] || die "FEATURE_AUTO_REPOS is empty in factory.env"
 
-gh_args=(discobox-access request --name "${FACTORY_GITHUB_SECRET:-github}" --env-var GH_TOKEN)
+gh_args=(discobox-access request --name "${FACTORY_GITHUB_SECRET:-factory-github}" --env-var GH_TOKEN)
 IFS=',' read -r -a list <<<"${repos// /}"
 for r in "${list[@]}"; do
   gh_args+=(--policy "$FACTORY_DIR/roles/github-lead.json" --policy-arg "owner=${r%%/*}" --policy-arg "repo=${r#*/}")
@@ -36,7 +36,7 @@ for r in "${list[@]}"; do
 done
 gh_args+=(--justification "Software factory lead: watch ${repos} for build-labelled issues and label them; hand each worker box GitHub access to its own repository to push a branch and open its PR. Never merges." --ttl "${FACTORY_ACCESS_TTL:-168h}" --wait)
 
-ts_args=(discobox-access request --name "${FACTORY_TYPESAFE_SECRET:-typesafe}"
+ts_args=(discobox-access request --name "${FACTORY_TYPESAFE_SECRET:-factory-typesafe}"
   --delegate-route 'POST api.typesafe.ai/v1/systemone'
   --justification "Software factory lead: hand each worker box the TypeSafe key for the Jev judge that grades its reviews (api.typesafe.ai only)." --ttl "${FACTORY_ACCESS_TTL:-168h}" --wait)
 

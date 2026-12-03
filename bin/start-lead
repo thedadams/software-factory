@@ -10,8 +10,8 @@
 #
 # Before the first run:
 #   1. Create the project secrets the workers are given:
-#        discobox secret create github ...      (a token for the bot or you)
-#        discobox secret create typesafe ...    (the TypeSafe API key)
+#        discobox secret create factory-github ...      (a token for the bot or you)
+#        discobox secret create factory-typesafe ...    (the TypeSafe API key)
 #      `discobox secret create --help` lists the options.
 #   2. After the lead starts, open its shell and run bin/request-access to
 #      ask for the lead's own GitHub use and both delegations; approve them

@@ -39,7 +39,7 @@ box_create() {
   # GitHub: the worker's role, narrowed to this repository. TypeSafe: only
   # its API host. The lead can bind only what it was delegated.
   # Unset means the default secret name; set to empty binds nothing.
-  local gh_secret=${FACTORY_GITHUB_SECRET-github} ts_secret=${FACTORY_TYPESAFE_SECRET-typesafe}
+  local gh_secret=${FACTORY_GITHUB_SECRET-factory-github} ts_secret=${FACTORY_TYPESAFE_SECRET-factory-typesafe}
   [ -n "$gh_secret" ] && args+=(--bind
     "$gh_secret:GH_TOKEN,policy=$FACTORY_DIR/roles/github-worker.json,owner=${repo%%/*},repo=${repo#*/}")
   [ -n "$ts_secret" ] && args+=(--bind "$ts_secret:TYPESAFE_API_KEY@api.typesafe.ai")
