@@ -36,10 +36,19 @@ Include:
   "llm judge failed", and "no judge available" lines from `checks.log`
   rather than guessing
 
-## 2. Sticky issue comment
+## 2. Sticky status comment
 
 Post one only if `feature.issue_comments` is `true`. Never post one when
 the intake verdict is `security_sensitive` or `wrong_repo`.
+
+When the run stopped because it needs answers from a person, skip
+this step: post the questions as an ordinary new comment (step 3), and
+leave any status comment as it is. That is when:
+
+- a person must decide something (`feature.needs_human`, or the lead's
+  message says so);
+- the intake verdict is `needs_info`;
+- the reproduce phase could not reproduce the bug.
 
 Keep exactly one comment per issue, shared with the feature workflow, so a
 rerun of either updates the same comment. It is marked with
@@ -57,22 +66,34 @@ If that finds a comment, update it with
 Otherwise create it with
 `gh issue comment <feature.issue_url> --body-file <file>`.
 
-Keep the comment short:
+Keep the status comment short:
 
 - the outcome in one line
 - the PR link, when there is one
-- when a person must decide something (`feature.needs_human`, or the lead's
-  message says so): the question, word for word, the options as you see
-  them, and that the run continues once someone answers here and adds the
-  build label again
-- for `needs_info`, the open questions from the intake
 - for `too_large`, the suggested split
 - for `duplicate` or `already_fixed`, the reference
 - for `not_a_bug`, why, in one line
-- when the reproduce phase could not reproduce the bug: what was tried,
-  and what information would let it
 
-## 3. End
+## 3. Questions comment
+
+Only when step 2 sends you here, and only if `feature.issue_comments`
+is `true`. Post a new comment with
+`gh issue comment <feature.issue_url> --body-file <file>`, never by
+editing an old one: an edit notifies nobody. Write it
+the way a teammate would ask on the issue:
+
+- no heading, status line, run id or "feature factory" preamble, and no
+  hidden marker;
+- start straight in with what you need, for example "Before I build
+  this, I need a couple of answers:", then the questions as a short list.
+  For a decision, give each question word for word with the options as
+  you see them; for `needs_info`, the intake's open questions; for a
+  bug that would not reproduce, what you tried and what would let you
+  reproduce it;
+- end with one line on how to continue: once these are answered, add the
+  `<the build label>` label again (the lead's message names it).
+
+## 4. End
 
 Record `feature.report_path=<run_dir>/report.md` and
 `feature.step.report=pass`, and end your turn.

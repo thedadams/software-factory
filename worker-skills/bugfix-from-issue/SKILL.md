@@ -103,8 +103,9 @@ rs set "feature.needs_human=<the question, and the options you see>" \
   "feature.stop_reason=needs-human: <one line>" feature.step.<phase>=fail
 ```
 
-Then end your turn. The lead posts the question in the issue comment,
-labels the issue `needs-info`, and stops this box. When someone answers on
+Then end your turn. The report phase asks the question in a comment of
+its own on the issue, the lead labels the issue `needs-info`, and stops
+this box. When someone answers on
 the issue and labels it to build again, the run starts over in this same
 box, and intake reads their answer.
 

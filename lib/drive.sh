@@ -514,8 +514,9 @@ report_run() {
     box_tag "$BOX" feature.phase=report
     if [ "$(rget "$RUN" sent)" != report:1 ]; then
       msg="Use the $SKILL skill, phase \`report\`. The run's outcome is $outcome."
+      msg="$msg The build label is ${FEATURE_AUTO_LABEL_PREFIX:-db}:build."
       [ "$outcome" = fail ] && msg="$msg It failed in phase $(rget "$RUN" failed_phase): $(rget "$RUN" stop_reason)"
-      [ -n "$(rget "$RUN" needs_human)" ] && msg="$msg It stopped because a person must decide something; put this in the issue comment, as the report phase says: $(rget "$RUN" needs_human)"
+      [ -n "$(rget "$RUN" needs_human)" ] && msg="$msg It stopped because a person must decide something; ask it on the issue, as the report phase says: $(rget "$RUN" needs_human)"
       box_send "$BOX" "$msg" && rset "$RUN" sent=report:1
     fi
     FACTORY_MAX_NUDGES=2 agent_turn || log "report: $TURN_ERR"

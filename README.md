@@ -209,10 +209,13 @@ Both workflows also share the sticky issue comment. Start one by hand with
   `feature.status=needs-input` and you have `FACTORY_QUESTION_WAIT` (30m) to
   answer it in the box (`discobox attach <box>`). After that the lead
   dismisses the question, and the run ends the same way. Either way the
-  question goes in the issue comment, the issue is labelled `db:needs-info`,
-  and the box is stopped. Answer on the issue and add `db:build` again: the
-  rerun reuses the stopped box, and intake reads your answer. The lead never
-  nudges a box that is waiting on a person.
+  worker asks the question in a new, ordinary comment on the issue (no
+  status line or marker, so it reads like a teammate asking and notifies
+  the issue's participants), the issue is labelled `db:needs-info`, and the
+  box is stopped. The intake's `needs_info` questions, and a bug that would
+  not reproduce, are asked the same way. Answer on the issue and add
+  `db:build` again: the rerun reuses the stopped box, and intake reads your
+  answer. The lead never nudges a box that is waiting on a person.
 - **Restarts.**
   - A restarted lead (or a killed driver) resumes from `state.json`. A phase
     already typed in is awaited, not typed again.
