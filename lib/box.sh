@@ -20,7 +20,8 @@ RUN_HOME_DIR=feature-run   # the worker's run directory, under its home
 # <adr-review>: create the worker box with no prompt (its harness starts
 # idle), and print its id.
 box_create() {
-  local id=$1 repo=$2 num=$3 url=$4 pr_mode=$5 workflow=${6:-feature} adr=${7:-never} out box args=()
+  local id=$1 repo=$2 num=$3 url=$4 pr_mode=$5 workflow=${6:-feature} adr=${7:-never} out box args=() push
+  push=$(push_repo "$repo")
   args=(run -d -o json
     --description "$workflow-from-issue for $url (run $id)"
     --tag feature.run --tag "feature.run_id=$id" --tag "feature.repo=$repo"
@@ -30,6 +31,7 @@ box_create() {
     -e "FEATURE_PR_MODE=$pr_mode"
     -e "FEATURE_VCS=${FEATURE_VCS:-auto}"
     -e "FEATURE_BASE_BRANCH=${FEATURE_BASE_BRANCH:-}"
+    -e "FEATURE_PUSH_REPO=$push"
     -e "FEATURE_VERIFY_COMMAND=${FEATURE_VERIFY_COMMAND:-}"
     -e "FEATURE_REQUIRED_LABELS=${FEATURE_REQUIRED_LABELS:-}"
     -e "FEATURE_ISSUE_COMMENTS=${FEATURE_ISSUE_COMMENTS:-true}"
@@ -41,7 +43,7 @@ box_create() {
   # Unset means the default secret name; set to empty binds nothing.
   local gh_secret=${FACTORY_GITHUB_SECRET-factory-github} ts_secret=${FACTORY_TYPESAFE_SECRET-factory-typesafe}
   [ -n "$gh_secret" ] && args+=(--bind
-    "$gh_secret:GH_TOKEN,policy=$FACTORY_DIR/roles/github-worker.json,owner=${repo%%/*},repo=${repo#*/}")
+    "$gh_secret:GH_TOKEN,policy=$FACTORY_DIR/roles/github-worker.json,owner=${repo%%/*},repo=${repo#*/},push_owner=${push%%/*},push_repo=${push#*/}")
   [ -n "$ts_secret" ] && args+=(--bind "$ts_secret:TYPESAFE_API_KEY@api.typesafe.ai")
   [ -n "${FACTORY_HARNESS:-}" ] && args+=(-H "$FACTORY_HARNESS")
   [ -n "${FACTORY_POOL:-}" ] && args+=(--pool "$FACTORY_POOL")

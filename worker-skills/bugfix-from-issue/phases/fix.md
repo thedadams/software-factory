@@ -92,9 +92,9 @@ not take your word for it.
 - Finish clean.
   - jj: `@` is empty, and `<feature.branch>` points at `@-`.
   - git: no uncommitted or untracked files.
-- Never push, never rewrite commits that are already on `origin`, and never
+- Never push, never rewrite commits that are already pushed (on `push`), and never
   touch the base branch. Folding fixes into earlier commits is only for
-  commits that are not on `origin` yet.
+  commits that are not pushed yet.
 
 ## Record and end
 

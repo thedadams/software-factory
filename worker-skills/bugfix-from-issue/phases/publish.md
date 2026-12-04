@@ -6,8 +6,8 @@ Read `run.json`, then `cd <feature.work_dir>`. PR mode is `feature.pr_mode`
 This phase may run more than once, so every action must be safe to repeat.
 
 1. Push without force, using `feature.vcs`:
-   - jj: `jj git push --remote origin --bookmark <feature.branch>`
-   - git: `git push -u origin <feature.branch>`
+   - jj: `jj git push --remote push --bookmark <feature.branch>`
+   - git: `git push -u push <feature.branch>`
 
    If the push is rejected because the remote branch has diverged, do not
    force, and do not pass any flag that overrides the check. Set
@@ -29,10 +29,12 @@ This phase may run more than once, so every action must be safe to repeat.
      review ran
    - the line `Closes #<feature.issue_number>`
 3. Look for an open PR for this branch. Pass `--repo <feature.repo>` to
-   every `gh` command:
+   every `gh` command. `<HEAD>` is `<feature.branch>`, or
+   `<fork owner>:<feature.branch>` when `feature.push_repo` is a fork
+   (differs from `feature.repo`):
    `gh pr list --repo <feature.repo> --head <feature.branch> --state open --json url,isDraft`.
    - If there is none, run `gh pr create --repo <feature.repo>
-     --base <feature.base_branch> --head <feature.branch> --title "<title>"
+     --base <feature.base_branch> --head <HEAD> --title "<title>"
      --body-file <pr-body.md>`, and add `--draft` when the PR mode is
      `draft`. Use the repo's title style; if it has none, use a
      Conventional Commits `fix:` title.

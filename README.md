@@ -333,6 +333,7 @@ environment wins.
 |---|---|---|
 | `FEATURE_AUTO_REPOS` | `libarrie/libarrie` | `FEATURE_AUTO_RIGS` (rig names) |
 | `FEATURE_AUTO_ALLOW`, `_MAX_ACTIVE`, `_PR_MODE` | `thedadams`, `3`, `ready` | unchanged |
+| `FEATURE_FORKS` | empty | new: `UPSTREAM=FORK` pairs, comma-separated; see [Forks](#forks) |
 | `FEATURE_ADR_REVIEW` | `always` | new: `always` or `never`; see [ADR review](#adr-review) |
 | `FEATURE_AUTO_BUG_LABEL` | `bug` | new: an issue with this label too runs the bugfix workflow; empty means always the feature workflow |
 | `FEATURE_AUTO_LABEL_PREFIX` | `db` | was `gc`: separate labels, so the two factories never take each other's issues |
@@ -347,6 +348,25 @@ environment wins.
 | `FACTORY_TURN_IDLE`, `FACTORY_MAX_NUDGES` | `30m`, `6` | `SESSION_WAKE_IDLE` (15m), `_MAX_NUDGES` |
 | `FACTORY_QUESTION_WAIT` | `30m` | new: how long a question on screen waits before it goes to the issue |
 | `FACTORY_CHECK_TIMEOUT`, `FACTORY_LANE_TIMEOUT` | `1800`, `3600` | the checks' `timeout` |
+
+### Forks
+
+Some repositories want changes from a fork, not branches on the
+repository itself. List them in `FEATURE_FORKS`, for example
+`obot-platform/obot=thedadams/obot`. For those runs:
+
+- the worker's GitHub binding (`roles/github-worker.json`) also allows
+  pushing to the fork, through its `push_owner` and `push_repo`
+  parameters; for every other repository they are the repository itself;
+- the worker pushes through a `push` remote, the fork, and opens the PR on
+  the upstream from `<fork owner>:<branch>`. The base branch still comes
+  from `origin`;
+- the workspace check refuses a `push` remote that is not the fork, and
+  the ADR publish check looks for the branch there.
+
+The fork must already exist, and the factory's GitHub token must be able
+to push to it. After changing `FEATURE_FORKS`, run `bin/request-access`
+again: the lead may only hand workers what it was delegated.
 
 ## Assumptions to confirm on the first real run
 

@@ -5,8 +5,8 @@
 [ "${FEATURE_LIB_LOADED:-}" = 1 ] || . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 load_root
 
-# The clone is on the run's branch, belongs to the right VCS, and the base
-# is known.
+# The clone is on the run's branch, belongs to the right VCS, the base is
+# known, and the push remote is set (to feature.push_repo on GitHub).
 work=$(root_meta feature.work_dir)
 branch=$(root_meta feature.branch)
 base=$(root_meta feature.base_branch)
@@ -14,6 +14,21 @@ base=$(root_meta feature.base_branch)
 [ -n "$branch" ] || fail "feature.branch is not set"
 [ -n "$base" ] || fail "feature.base_branch is not set"
 [ -n "$(root_meta feature.verify_command)" ] || fail "feature.verify_command is not set"
+push_repo=$(root_meta feature.push_repo)
+[ -n "$push_repo" ] || fail "feature.push_repo is not set"
+if [ "$(vcs)" = jj ]; then
+  push_url=$(jj_q "$work" git remote list 2>/dev/null | awk '$1 == "push" { print $2 }')
+else
+  push_url=$(git -C "$work" remote get-url push 2>/dev/null)
+fi
+[ -n "$push_url" ] || fail "there is no 'push' remote; add it: https://github.com/$push_repo.git"
+case "$push_url" in
+  *github.com[:/]*)
+    case "${push_url%.git}" in
+      *github.com[:/]"$push_repo") ;;
+      *) fail "the 'push' remote is $push_url, but feature.push_repo is $push_repo" ;;
+    esac ;;
+esac
 if [ "$(vcs)" = jj ]; then
   command -v jj >/dev/null 2>&1 || infra "feature.vcs is jj but jj is not on PATH"
   out=$(jj_q "$work" workspace root 2>&1) || fail "$work is not a jj workspace root: $out"

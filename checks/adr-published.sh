@@ -15,11 +15,11 @@ cmp -s "$adr" "$file" || fail "the ADR in the clone ($file) differs from the rev
 work=$(root_meta feature.work_dir) base=$(root_meta feature.base_branch) branch=$(root_meta feature.branch)
 head=$(vcs_require_committed "$work" "$base" "$branch") || exit $?
 if [ "$(vcs)" = jj ]; then
-  remote=$(jj_q "$work" log --no-graph -r "$branch@origin" -T 'commit_id' 2>/dev/null)
+  remote=$(jj_q "$work" log --no-graph -r "$branch@push" -T 'commit_id' 2>/dev/null)
 else
-  remote=$(git -C "$work" rev-parse --verify --quiet "refs/remotes/origin/$branch")
+  remote=$(git -C "$work" rev-parse --verify --quiet "refs/remotes/push/$branch")
 fi
-[ "$remote" = "$head" ] || fail "$branch is not pushed: origin has '${remote:-nothing}', the clone has $head"
+[ "$remote" = "$head" ] || fail "$branch is not pushed: the push remote has '${remote:-nothing}', the clone has $head"
 url=$(root_meta feature.pr_url)
 case "$url" in
   https://github.com/*/pull/[0-9]*) ;;

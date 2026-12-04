@@ -133,7 +133,9 @@ case $phase in
       say "stopping for a person" false; exit 0
     fi
     git checkout -q -b feature/1-x origin/main 2>/dev/null || git checkout -q feature/1-x
+    git remote add push "$STUB_ORIGIN" 2>/dev/null || true
     "$STUB_RS" set feature.base_branch=main feature.branch=feature/1-x "feature.work_dir=$WORK" \
+      "feature.push_repo=${FEATURE_PUSH_REPO:-acme/widget}" \
       "feature.verify_command=${STUB_VERIFY:-test -f feature.txt}" feature.conventions=none feature.step.workspace=pass ;;
   plan)
     if [ ! -f "$d/limited" ]; then
@@ -156,7 +158,7 @@ case $phase in
   adr-publish)
     rel=$("$STUB_RS" get feature.adr.repo_path); mkdir -p "$(dirname "$rel")"; cp "$RUN_DIR/adr.md" "$rel"
     git add "$rel"; git commit -q -m "docs(adr): x" >/dev/null 2>&1
-    git push -q -u origin feature/1-x 2>/dev/null
+    git push -q -u push feature/1-x 2>/dev/null
     "$STUB_RS" set feature.pr_url=https://github.com/acme/widget/pull/9 feature.step.adr-publish=pass ;;
   adr-revise)
     r=$("$STUB_RS" get feature.adr.round); rd="$RUN_DIR/adr-review/round-$r"
@@ -273,6 +275,15 @@ check "run: the box is named for the issue" "$(cat "$T/boxes/$B/name")" "feature
 check "run: the box was created for the issue" "$(tag_of "$B" feature.issue):$(grep -c '^FEATURE_ISSUE_URL='"$URL"'$' "$T/boxes/$B/env")" "1:1"
 check "run: the worker gets GitHub for its repository and TypeSafe for its API only" \
   "$(grep -c 'policy=.*github-worker.json,owner=acme,repo=widget' "$T/boxes/$B/binds"):$(grep -c 'TYPESAFE_API_KEY@api.typesafe.ai' "$T/boxes/$B/binds")" "1:1"
+check "run: with no fork, the worker pushes to the repository itself" \
+  "$(grep -c 'owner=acme,repo=widget,push_owner=acme,push_repo=widget$' "$T/boxes/$B/binds"):$(grep -c '^FEATURE_PUSH_REPO=acme/widget$' "$T/boxes/$B/env")" "1:1"
+check "forks: a listed repository pushes to its fork" \
+  "$(FEATURE_FORKS='other/x=me/x, acme/widget=me/widget' bash -c '. "$0/lib/common.sh"; push_repo acme/widget' "$HERE/..")" "me/widget"
+check "forks: an unlisted repository pushes to itself" \
+  "$(FEATURE_FORKS='other/x=me/x' bash -c '. "$0/lib/common.sh"; push_repo acme/widget' "$HERE/..")" "acme/widget"
+check "forks: the lead asks to delegate the fork with its repository" \
+  "$(FEATURE_AUTO_REPOS=acme/widget,acme/other FEATURE_FORKS=acme/widget=me/widget "$HERE/../bin/request-access" --print | grep -o 'push_owner=[a-z]* --policy-arg push_repo=[a-z]*' | tr '\n' ' ')" \
+  "push_owner=me --policy-arg push_repo=widget push_owner=acme --policy-arg push_repo=other "
 check "limit: noticed in the transcript" "$(grep -c 'usage limit (You.ve hit your limit' "$T/state/runs/$ID/drive.log")" 1
 check "limit: told to carry on once it reset" "$(grep -c '^Your usage limit has reset' "$T/boxes/$B/inbox")" 1
 check "design review: round 1's major finding forced round 2" "$(st "$ID" attempt.design-review)" 2

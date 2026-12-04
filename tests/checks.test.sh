@@ -46,16 +46,19 @@ get_meta() { jq -r --arg k "$1" '.[$k] // ""' "$T/run/run.json"; }
 
 # --- a repo with an origin, a base branch, and a feature worktree -----------
 make_repo() {
-  rm -rf "$T/origin.git" "$T/rig" "$T/work"
+  rm -rf "$T/origin.git" "$T/fork.git" "$T/rig" "$T/work"
   git init -q --bare -b main "$T/origin.git"
+  git init -q --bare -b main "$T/fork.git"
   git clone -q "$T/origin.git" "$T/rig" 2>/dev/null
   git -C "$T/rig" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "chore: base"
   git -C "$T/rig" push -q origin main
+  git -C "$T/rig" remote add push "$T/fork.git"
   git -C "$T/rig" worktree add -q -b feature/1-x "$T/work" origin/main
   mkdir -p "$T/run"
   set_meta "feature.work_dir=$T/work"
   set_meta "feature.branch=feature/1-x"
   set_meta "feature.base_branch=main"
+  set_meta "feature.push_repo=me/widget"
   set_meta "feature.run_dir=$T/run"
 }
 commit_work() { git -C "$T/work" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "feat: x"; }
@@ -113,6 +116,15 @@ set_meta "feature.verify_command=true"
 expect 0 "workspace: ready clone passes" workspace-ready.sh
 set_meta feature.branch=feature/other
 expect 1 "workspace: wrong branch fails" workspace-ready.sh
+set_meta feature.branch=feature/1-x
+git -C "$T/rig" remote rename push fork
+expect 1 "workspace: no push remote fails" workspace-ready.sh
+git -C "$T/rig" remote rename fork push
+git -C "$T/rig" remote set-url push https://github.com/acme/widget.git
+expect 1 "workspace: a push remote on GitHub that is not feature.push_repo fails" workspace-ready.sh
+git -C "$T/rig" remote set-url push https://github.com/me/widget.git
+expect 0 "workspace: a push remote on GitHub that is feature.push_repo passes" workspace-ready.sh
+git -C "$T/rig" remote set-url push "$T/fork.git"
 
 # --- plan-ready --------------------------------------------------------------
 reset_state
@@ -412,7 +424,9 @@ cp "$T/run/adr.md" "$T/work/docs/adr/0001-x.md"
 expect 1 "adr publish: uncommitted fails" adr-published.sh
 git -C "$T/work" add docs; git -C "$T/work" -c user.email=t@t -c user.name=t commit -q -m "docs(adr): x"
 expect 1 "adr publish: not pushed fails" adr-published.sh
-git -C "$T/work" push -q -u origin feature/1-x 2>/dev/null
+git -C "$T/work" push -q origin feature/1-x 2>/dev/null
+expect 1 "adr publish: pushed to origin, not the push remote, fails" adr-published.sh
+git -C "$T/work" push -q -u push feature/1-x 2>/dev/null
 expect 1 "adr publish: no PR fails" adr-published.sh
 set_meta feature.pr_url=https://github.com/acme/widget/pull/9
 expect 0 "adr publish: committed, pushed, in a PR passes" adr-published.sh

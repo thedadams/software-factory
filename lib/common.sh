@@ -42,6 +42,18 @@ load_credentials() {
   eval "$(discobox-access env 2>/dev/null)" || log "discobox-access env failed"
 }
 
+# push_repo <owner/repo>: where runs of the repository push their branch,
+# from FEATURE_FORKS (UPSTREAM=FORK pairs), or the repository itself.
+push_repo() {
+  local pair
+  for pair in $(tr ',' ' ' <<<"${FEATURE_FORKS:-}"); do
+    case $pair in
+      "$1"=?*) printf '%s' "${pair#*=}"; return 0 ;;
+    esac
+  done
+  printf '%s' "$1"
+}
+
 # ------------------------------------------------------------------ run state
 #
 # One directory per run under $RUNS_DIR/<run-id>/: state.json (the driver's

@@ -32,9 +32,11 @@ for r in "${list[@]}"; do
   gh_args+=(--policy "$FACTORY_DIR/roles/github-lead.json" --policy-arg "owner=${r%%/*}" --policy-arg "repo=${r#*/}")
 done
 for r in "${list[@]}"; do
-  gh_args+=(--delegate-policy "$FACTORY_DIR/roles/github-worker.json" --policy-arg "owner=${r%%/*}" --policy-arg "repo=${r#*/}")
+  p=$(push_repo "$r")
+  gh_args+=(--delegate-policy "$FACTORY_DIR/roles/github-worker.json" --policy-arg "owner=${r%%/*}" --policy-arg "repo=${r#*/}"
+    --policy-arg "push_owner=${p%%/*}" --policy-arg "push_repo=${p#*/}")
 done
-gh_args+=(--justification "Software factory lead: watch ${repos} for build-labelled issues and label them; hand each worker box GitHub access to its own repository to push a branch and open its PR. Never merges." --ttl "${FACTORY_ACCESS_TTL:-168h}" --wait)
+gh_args+=(--justification "Software factory lead: watch ${repos} for build-labelled issues and label them; hand each worker box GitHub access to its own repository (and its fork, if FEATURE_FORKS names one) to push a branch and open its PR. Never merges." --ttl "${FACTORY_ACCESS_TTL:-168h}" --wait)
 
 ts_args=(discobox-access request --name "${FACTORY_TYPESAFE_SECRET:-factory-typesafe}"
   --delegate-route 'POST api.typesafe.ai/v1/systemone'

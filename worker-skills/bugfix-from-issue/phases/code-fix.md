@@ -25,7 +25,7 @@ lead's message. Read their reviews in
     commit --fixup <commit>`, then `GIT_SEQUENCE_EDITOR=: git rebase -i
     --autosquash origin/<feature.base_branch>`). A fix that is a new,
     self-contained change of its own gets its own commit.
-  - only rewrite commits that are not on `origin` yet; a fix for a commit
+  - only rewrite commits that are not pushed yet; a fix for a commit
     that is already pushed goes in a new commit
   - the repo's commit style, or Conventional Commits if it has none
   - jj: `jj bookmark set <feature.branch> -r @-` after each commit, squash,

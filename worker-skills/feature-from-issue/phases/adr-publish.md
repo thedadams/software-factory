@@ -14,7 +14,7 @@ file; there is no code on the branch yet.
 
 - The first time: `docs(adr): <title>` (or the repo's commit style).
 - After a revision: a new commit, `docs(adr): revise <title>`. The earlier
-  ADR commits are on `origin`, so never rewrite them.
+  ADR commits are pushed, so never rewrite them.
 - jj: `jj commit -m "<message>"`, then `jj bookmark set <feature.branch> -r @-`.
 - git: `git add <path>` and `git commit` on `feature.branch`.
 
@@ -24,8 +24,8 @@ If nothing changed since the last publish, skip the commit.
 
 Push without force:
 
-- jj: `jj git push --remote origin --bookmark <feature.branch>`
-- git: `git push -u origin <feature.branch>`
+- jj: `jj git push --remote push --bookmark <feature.branch>`
+- git: `git push -u push <feature.branch>`
 
 If the push is rejected because the remote branch has diverged, do not
 force. Set `feature.stop_reason=adr-publish: remote branch diverged` and
@@ -33,8 +33,10 @@ force. Set `feature.stop_reason=adr-publish: remote branch diverged` and
 
 ## 3. The draft PR
 
-Pass `--repo <feature.repo>` to every `gh` command. Look for an open PR for
-the branch:
+Pass `--repo <feature.repo>` to every `gh` command. `<HEAD>` is
+`<feature.branch>`, or `<fork owner>:<feature.branch>` when
+`feature.push_repo` is a fork (differs from `feature.repo`). Look for an
+open PR for the branch:
 `gh pr list --repo <feature.repo> --head <feature.branch> --state open --json url`.
 
 Write `<feature.run_dir>/adr-pr-body.md`:
@@ -52,7 +54,7 @@ Write `<feature.run_dir>/adr-pr-body.md`:
 
 If there is no PR, create it as a draft: `gh pr create --repo
 <feature.repo> --draft --base <feature.base_branch> --head
-<feature.branch> --title "<title>" --body-file <adr-pr-body.md>`. Use the
+<HEAD> --title "<title>" --body-file <adr-pr-body.md>`. Use the
 repo's PR title style, or a Conventional Commits `feat:` title. Otherwise
 update its body: `gh pr edit <url> --body-file <adr-pr-body.md>`.
 

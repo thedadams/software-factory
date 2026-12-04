@@ -33,19 +33,35 @@ If `BASE` is empty or the fetch fails, set
 `feature.stop_reason=workspace: cannot resolve base branch` and
 `feature.step.workspace=fail`, and end your turn.
 
+Then set up the `push` remote, where this run's branch goes. `PUSH_REPO`
+is `$FEATURE_PUSH_REPO` if it is set, otherwise `<feature.repo>`. When it
+differs from `<feature.repo>` it is a fork: the branch goes there, the PR
+is opened on `<feature.repo>`, and the box's token can push nowhere else.
+Do not push to `origin` then, even if the repository's docs ask for a
+fork by another name: `PUSH_REPO` is that fork.
+
+- jj: `jj git remote add push https://github.com/$PUSH_REPO.git`, or
+  `jj git remote set-url push ...` if it already exists.
+- git: `git remote add push https://github.com/$PUSH_REPO.git`, or
+  `git remote set-url push ...` if it already exists.
+
 ## 2. Branch
 
 - `BRANCH`: reuse `feature.branch` if it is set. Otherwise use
   `fix/<number>-<slug>`, where `<slug>` is the issue title in lowercase,
   with `[a-z0-9-]` only and at most 40 characters. In jj this is a bookmark
   name.
+- Fetch `BRANCH` from `push`, in case an earlier run pushed it
+  (`jj git fetch --remote push --branch BRANCH`, or
+  `git fetch push BRANCH`). A branch the remote does not have is not an
+  error here.
 - Start the work where it should begin:
   - jj: `jj new <START>`, where `<START>` is `BRANCH` when that bookmark
-    exists, `BRANCH@origin` when only the remote has it, otherwise
+    exists, `BRANCH@push` when only the remote has it, otherwise
     `BASE@origin`. Do not create the bookmark here; the fix phase sets it
     on its first commit.
   - git: if `BRANCH` exists locally, `git checkout BRANCH`; if only
-    `origin` has it, `git checkout -b BRANCH origin/BRANCH`; otherwise
+    `push` has it, `git checkout -b BRANCH push/BRANCH`; otherwise
     `git checkout -b BRANCH origin/BASE`.
 
 ## 3. Verify command
@@ -80,7 +96,7 @@ lint configs, and PR templates.
 ## 5. Record and end
 
 ```sh
-rs set feature.base_branch=<BASE> feature.branch=<BRANCH> \
+rs set feature.base_branch=<BASE> feature.branch=<BRANCH> feature.push_repo=<PUSH_REPO> \
   feature.work_dir=<absolute WORK> "feature.verify_command=<command>" \
   "feature.conventions=<comma-separated paths, or none>" \
   feature.step.workspace=pass
