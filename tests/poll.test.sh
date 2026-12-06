@@ -132,9 +132,31 @@ check "start: label swapped to building" "$(labels_of 7)" "db:building,enhanceme
 check "start: the run names the issue, its repo and pr mode" \
   "$(run_of libarrie/libarrie 7 | jq -r '[.url, .pr_mode, .status, .phase] | join(" ")')" \
   "https://github.com/libarrie/libarrie/issues/7 draft new intake"
-check "start: workflow labels created" "$(jq '.labels | length' "$T/gh/libarrie__libarrie.json")" 7
+check "start: workflow labels created" "$(jq '.labels | length' "$T/gh/libarrie__libarrie.json")" 8
 run
 check "idempotent: second poll starts nothing" "$(runs)" 1
+
+# --- skip-adr ----------------------------------------------------------------------
+# skip_by <n> <labeller>: <labeller> added db:skip-adr to issue <n>.
+skip_by() {
+  local f="$T/gh/libarrie__libarrie.json"
+  jq --argjson n "$1" --arg w "$2" '.issues |= map(if .number == $n then
+      .labels += ["db:skip-adr"] | .events += [{event: "labeled", label: {name: "db:skip-adr"}, actor: {login: $w}}]
+    else . end)' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+}
+reset; issue 7 thedadams db:build
+run
+check "skip-adr: without the label, the ADR is reviewed" "$(run_of libarrie/libarrie 7 | jq -r .adr_review)" always
+reset; issue 7 thedadams db:build; skip_by 7 thedadams
+run
+check "skip-adr: an allowlisted user's label skips the ADR review" "$(run_of libarrie/libarrie 7 | jq -r .adr_review)" never
+reset; issue 7 thedadams db:build; skip_by 7 mallory
+run
+check "skip-adr: an outsider's label is ignored" "$(run_of libarrie/libarrie 7 | jq -r .adr_review)" always
+check "skip-adr: an outsider's label is logged" "$(grep -c "db:skip-adr was added by 'mallory'" "$T/state/poll/poll.log")" 1
+reset; issue 7 thedadams db:build bug; skip_by 7 thedadams
+run
+check "skip-adr: a bugfix run never has an ADR review" "$(run_of libarrie/libarrie 7 | jq -r '"\(.workflow) \(.adr_review)"')" "bugfix never"
 
 # --- allowlist ---------------------------------------------------------------------
 reset; issue 8 mallory db:build

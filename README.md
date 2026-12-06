@@ -61,7 +61,7 @@ Nothing here has been started yet. See [Starting it](#starting-it).
    runs in flight. An issue whose label was added by anyone else is left
    alone: no run and no label change. The rest is unchanged from Gas City
    except the prefix: `db:` instead of `gc:`.
-   The poller creates the seven `db:*` labels in each repository the first
+   The poller creates the eight `db:*` labels in each repository the first
    time it finds a `db:build` issue there.
 2. **Box.** The lead creates a worker box from the repository:
    - its harness starts with no prompt;
@@ -156,6 +156,12 @@ nobody else can steer a run through its PR. Runs with
 `FEATURE_AUTO_PR_MODE=none` have no PR to hold the ADR, and skip the
 review. Bugfix runs don't have one either. `FEATURE_ADR_REVIEW=never`
 turns it off.
+
+To skip it for one feature, add `db:skip-adr` to the issue along with
+`db:build`. The label must be there when the poll picks the issue up, and
+it only counts when an allowlisted user added it; anyone else's is ignored
+(and logged), and the ADR is reviewed as usual. A run already started
+keeps the review it started with.
 
 ## The bugfix workflow
 

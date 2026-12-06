@@ -22,7 +22,9 @@
 #
 # The issue's other labels pick the workflow: one that also carries the bug
 # label (FEATURE_AUTO_BUG_LABEL, default "bug") runs the bugfix workflow;
-# any other runs the feature workflow.
+# any other runs the feature workflow. A feature issue that also carries
+# <prefix>:skip-adr, added by an allowlisted user, runs without an ADR
+# review.
 #
 # An issue whose build label was last added by someone not on the allowlist
 # is left alone: no run, no label change. The poll skips it every time
@@ -47,10 +49,10 @@ poll_once() {
   local MAX_LAUNCH_FAILURES=3
   local STATE="$FACTORY_STATE/poll"
   local L_BUILD="$PREFIX:build" L_BUILDING="$PREFIX:building" L_FAILED="$PREFIX:failed"
-  local L_ADR_REVIEW="$PREFIX:adr-review" L_ADR_APPROVED="$PREFIX:adr-approved"
+  local L_ADR_REVIEW="$PREFIX:adr-review" L_ADR_APPROVED="$PREFIX:adr-approved" L_SKIP_ADR="$PREFIX:skip-adr"
   # shellcheck disable=SC2034 # LOG_TAG is read by log() in lib/common.sh
   local LOG_FILE="$STATE/poll.log" LOG_TAG=poll
-  local repo active=0 launched=0 resumed=0 n candidates num url workflow who out bug_json list_jq repos=()
+  local repo active=0 launched=0 resumed=0 n candidates num url workflow skip adr skipper who out bug_json skip_json list_jq repos=()
 
   [[ "$PREFIX" =~ ^[A-Za-z0-9._-]+$ ]] || { log "error: FEATURE_AUTO_LABEL_PREFIX must match [A-Za-z0-9._-]+"; return 1; }
   [[ "$MAX_ACTIVE" =~ ^[0-9]+$ ]] || { log "error: FEATURE_AUTO_MAX_ACTIVE must be a number"; return 1; }
@@ -98,6 +100,7 @@ $PREFIX:done|1D76DB|The software factory finished this issue
 $PREFIX:needs-info|D876E3|The software factory stopped at intake; see its comment
 $PREFIX:failed|B60205|Software factory run failed or could not start
 $PREFIX:adr-review|C5DEF5|The software factory is waiting for a person to review the ADR in its draft PR
+$PREFIX:skip-adr|BFDADC|Build this feature without an ADR review
 $PREFIX:adr-approved|0E8A16|On the draft PR: the ADR is approved; the software factory implements it
 EOF
   }
@@ -184,13 +187,14 @@ EOF
   }
 
   IFS=',' read -r -a repos <<<"${REPOS// /}"
-  # Each candidate as "<number> <url> <workflow>". gh's --jq takes no
-  # --arg, so the bug label goes in as a jq string literal; empty matches
-  # nothing.
+  # Each candidate as "<number> <url> <workflow> <skip-adr|->". gh's --jq
+  # takes no --arg, so the labels go in as jq string literals; an empty bug
+  # label matches nothing.
   bug_json=$(jq -n --arg l "$BUG_LABEL" '$l') || return 1
-  # shellcheck disable=SC2016 # $bug is jq's variable, not the shell's
-  list_jq="$bug_json as \$bug | sort_by(.number) | .[]"'
-    | "\(.number) \(.url) \(if $bug != "" and any(.labels[]; .name == $bug) then "bugfix" else "feature" end)"'
+  skip_json=$(jq -n --arg l "$L_SKIP_ADR" '$l') || return 1
+  # shellcheck disable=SC2016 # $bug and $skip are jq's variables, not the shell's
+  list_jq="$bug_json as \$bug | $skip_json as \$skip | sort_by(.number) | .[]"'
+    | "\(.number) \(.url) \(if $bug != "" and any(.labels[]; .name == $bug) then "bugfix" else "feature" end) \(if any(.labels[]; .name == $skip) then "skip-adr" else "-" end)"'
 
   # Capacity: the building label is the count of runs in flight.
   for repo in "${repos[@]}"; do
@@ -211,7 +215,7 @@ EOF
     [ -n "$candidates" ] || continue
     _ensure_labels "$repo" || { log "error: $repo: cannot create workflow labels"; return 1; }
 
-    while read -r num url workflow <&3; do
+    while read -r num url workflow skip <&3; do
       who=$(_labeller "$repo" "$num") || { log "$repo#$num: cannot read issue events; will retry"; continue; }
       if [ -z "$who" ] || ! _allowed "$who"; then
         log "$repo#$num: label added by '${who:-unknown}', who is not allowed; skipped"
@@ -227,9 +231,17 @@ EOF
         _launch_failed "$repo" "$num" "$L_BUILD" "preflight" "$out"
         continue
       fi
+      # The skip label skips a person's review, so it counts only from an
+      # allowlisted user, like the build label.
+      adr=""
+      if [ "$skip" = skip-adr ] && [ "$workflow" = feature ]; then
+        skipper=$(_labeller "$repo" "$num" "$L_SKIP_ADR") || { log "$repo#$num: cannot read issue events; will retry"; continue; }
+        if [ -n "$skipper" ] && _allowed "$skipper"; then adr=never
+        else log "$repo#$num: $L_SKIP_ADR was added by '${skipper:-unknown}', who is not allowed; the ADR will be reviewed"; fi
+      fi
       # Claim before starting, so an overlapping poll cannot start it twice.
       _swap "$repo" "$num" "$L_BUILD" "$L_BUILDING" || { log "$repo#$num: cannot claim; will retry"; continue; }
-      if out=$(start_run "$url" "$PR_MODE" "$workflow" 2>&1); then
+      if out=$(start_run "$url" "$PR_MODE" "$workflow" "$adr" 2>&1); then
         rm -f "$(_failures_file "$repo" "$num")"
         active=$((active + 1)); launched=$((launched + 1))
         log "$repo#$num: $workflow run started by $who: run $(tail -n 1 <<<"$out")"
@@ -250,8 +262,9 @@ start_preflight() {
   "${DISCOBOX:-discobox}" ls -q >/dev/null 2>&1 || { echo "the discobox API refuses this box (was it started with --discobox-api?)"; return 1; }
 }
 
-# start_run <issue-url> <pr-mode> [feature|bugfix]: record a new run;
-# `serve` drives it. Prints the run id.
+# start_run <issue-url> <pr-mode> [feature|bugfix] [adr-review]: record a
+# new run; `serve` drives it. adr-review (always or never) overrides
+# FEATURE_ADR_REVIEW. Prints the run id.
 start_run() {
   local url=$1 pr_mode=$2 workflow=${3:-feature} owner name num id existing
   [[ "$url" =~ ^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/([0-9]+)$ ]] \
@@ -260,8 +273,8 @@ start_run() {
   case "$pr_mode" in none|draft|ready) ;; *) echo "pr mode must be none, draft, or ready" >&2; return 1 ;; esac
   case "$workflow" in feature|bugfix) ;; *) echo "workflow must be feature or bugfix" >&2; return 1 ;; esac
   # ADR review needs a PR to hold the ADR, and is for features only.
-  local adr=${FEATURE_ADR_REVIEW:-always}
-  case "$adr" in always|never) ;; *) echo "FEATURE_ADR_REVIEW must be always or never" >&2; return 1 ;; esac
+  local adr=${4:-${FEATURE_ADR_REVIEW:-always}}
+  case "$adr" in always|never) ;; *) echo "the ADR review must be always or never" >&2; return 1 ;; esac
   { [ "$workflow" = feature ] && [ "$pr_mode" != none ]; } || adr=never
   if existing=$(active_run_for "$owner/$name" "$num"); then
     echo "$owner/$name#$num is already running as $existing" >&2; return 1
