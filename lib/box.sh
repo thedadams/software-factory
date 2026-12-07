@@ -57,6 +57,22 @@ box_create() {
   printf '%s' "$box"
 }
 
+# box_rebind <box> <repo>: give an adopted box the secrets box_create binds
+# at creation. The ones it had lapsed with the lead that delegated them.
+box_rebind() {
+  local b=$1 repo=$2 push
+  local gh_secret=${FACTORY_GITHUB_SECRET-factory-github} ts_secret=${FACTORY_TYPESAFE_SECRET-factory-typesafe}
+  push=$(push_repo "$repo")
+  if [ -n "$gh_secret" ]; then
+    "$DISCOBOX" secret bind "$gh_secret" "$b" --as GH_TOKEN --policy "$FACTORY_DIR/roles/github-worker.json" \
+      --policy-arg "owner=${repo%%/*}" --policy-arg "repo=${repo#*/}" \
+      --policy-arg "push_owner=${push%%/*}" --policy-arg "push_repo=${push#*/}" >/dev/null || return 1
+  fi
+  if [ -n "$ts_secret" ]; then
+    "$DISCOBOX" secret bind "$ts_secret" "$b" --as TYPESAFE_API_KEY --route api.typesafe.ai >/dev/null || return 1
+  fi
+}
+
 # box_find <repo> <number> <workflow>: the id of an existing (not archived)
 # box for the issue and workflow, from an earlier run that failed and was
 # kept. A box from the other workflow holds the wrong run, so it is not
@@ -67,6 +83,19 @@ box_find() {
 }
 
 box_start() { "$DISCOBOX" start "$1" >/dev/null; }
+# box_led <box>: this lead leads the box. A box an earlier lead created was
+# released when that lead went away, and must be adopted before use.
+box_led() { "$DISCOBOX" ls -q --parent me 2>/dev/null | grep -qxF "$1"; }
+# box_adopt <box> <reason>: ask a person to let this lead lead the box
+# (console inbox, F4), and wait for the answer.
+box_adopt() { "$DISCOBOX" adopt "$1" --reason "$2" >/dev/null; }
+# box_skills <box>: copy the lead's worker skills over the box's. Skills
+# are copied in at a box's first launch, so a reused box has the ones of
+# the lead that created it.
+box_skills() {
+  tar -C "$FACTORY_DIR/worker-skills" -cf - . \
+    | "$DISCOBOX" exec "$1" -- bash -c 'd="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"; mkdir -p "$d" && tar -C "$d" -xf -'
+}
 box_stop() { "$DISCOBOX" stop "$1" >/dev/null; }
 # box_archive: `discobox rm` archives; a person can still bring it back.
 box_archive() { "$DISCOBOX" rm "$1" >/dev/null; }

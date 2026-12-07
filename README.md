@@ -73,7 +73,13 @@ Nothing here has been started yet. See [Starting it](#starting-it).
      `discobox ls --tag feature.run` shows every run.
 
    If an earlier failed run of the same issue left its box, the lead starts
-   that box again instead, as Gas City reused a kept workspace.
+   that box again instead, as Gas City reused a kept workspace. If an
+   earlier lead kept it, this lead first asks to adopt it (`discobox
+   adopt`) and waits for you to approve that in the console inbox (F4).
+   It then gives the box its two secrets again, since the earlier lead's
+   delegation went with it. A refused adoption fails the run at `start`.
+   Either way, the lead copies its current worker skills into the reused
+   box, which would otherwise keep the ones it was created with.
 3. **Phases.** For each phase the lead types
    `Use the feature-from-issue skill, phase <name> (attempt N of M).` and
    waits for the turn to end. Then it streams `checks/lib.sh` plus that

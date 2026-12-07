@@ -120,7 +120,15 @@ ensure_box() {
     BOX=$(box_find "$repo" "$num" "$WORKFLOW")
     if [ -n "$BOX" ]; then
       log "reusing box $BOX from an earlier run of $repo#$num"
+      if ! box_led "$BOX"; then
+        log "box $BOX was kept by an earlier lead; asking a person to approve adopting it (console inbox, F4)"
+        box_adopt "$BOX" "Software factory lead: resume the $WORKFLOW run of $repo#$num in the box an earlier lead kept" \
+          || { fail_run start "adopting kept box $BOX was refused or failed"; return 1; }
+        box_rebind "$BOX" "$repo" || { fail_run start "cannot give adopted box $BOX its secrets"; return 1; }
+        log "adopted box $BOX and bound its secrets"
+      fi
       box_start "$BOX" || { fail_run start "cannot start kept box $BOX"; return 1; }
+      box_skills "$BOX" || log "could not refresh the worker skills in $BOX; it keeps the ones it has"
       box_tag "$BOX" "feature.run_id=$RUN" feature.phase=starting feature.status=running
     else
       out=$(box_create "$RUN" "$repo" "$num" "$url" "$pr_mode" "$WORKFLOW" "$(rget "$RUN" adr_review | grep . || echo never)" 2>&1) \

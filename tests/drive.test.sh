@@ -53,15 +53,18 @@ case $cmd in
     if [ "${STUB_RUN_TABLE:-0}" = 1 ]; then echo "ID $id created"; else printf '{"id":"%s","name":"x"}\n' "$id"; fi ;;
   rename) printf '%s' "$2" >"$(box "$1")/name" ;;
   ls)
-    want=(); while [ $# -gt 0 ]; do [ "$1" = --tag ] && want+=("$2"); shift; done
+    want=() mine=0; while [ $# -gt 0 ]; do [ "$1" = --tag ] && want+=("$2"); [ "$1" = --parent ] && mine=1; shift; done
     for d in "$B"/sbx_*; do
       [ -d "$d" ] || continue
       [ "$(cat "$d/status")" = archived ] && continue
+      [ "$mine" = 1 ] && [ -f "$d/orphan" ] && continue   # an earlier lead's box
       ok=1; for t in ${want[@]+"${want[@]}"}; do grep -qx -- "$t" "$d/tags" || { case $t in *=*) ok=0 ;; *) grep -q "^$t\(=\|$\)" "$d/tags" || ok=0 ;; esac; }; done
       [ "$ok" = 1 ] && basename "$d"
     done
     exit 0 ;;
   start) echo running >"$(box "$1")/status" ;;
+  adopt) [ "${STUB_ADOPT:-approve}" = approve ] || exit 1; rm -f "$(box "$1")/orphan" ;;
+  secret) [ "$1" = bind ] || exit 2; shift; s=$1 b=$2; shift 2; echo "$s $*" >>"$(box "$b")/rebinds" ;;
   stop) echo stopped >"$(box "$1")/status" ;;
   rm) echo archived >"$(box "$1")/status" ;;
   tag) d=$(box "$1"); shift; for kv in "$@"; do grep -v "^${kv%%=*}=" "$d/tags" >"$d/tags.tmp"; mv "$d/tags.tmp" "$d/tags"; echo "$kv" >>"$d/tags"; done ;;
@@ -317,10 +320,19 @@ check "gate: building swapped for needs-info" "$(grep -c -- '--add-label db:need
 check "gate: a failed box is stopped and kept" "$(cat "$T/boxes/$B2/status"):$(tag_of "$B2" feature.status)" "stopped:fail"
 
 # --- a rerun reuses the kept box ---------------------------------------------------
+# An earlier lead kept it: this lead adopts it first.
+touch "$T/boxes/$B2/orphan"
+ID3=$(STUB_ADOPT=deny bash "$FACTORY" start "$URL2" 2>/dev/null)
+STUB_ADOPT=deny drive "$ID3"
+check "adopt: a refused adoption fails the run at start" "$(st "$ID3" failed_phase):$(cat "$T/boxes/$B2/status")" "start:stopped"
 ID3=$(bash "$FACTORY" start "$URL2" 2>/dev/null)
 echo intake >"$T/boxes/$B2/block-on"   # the worker asks a person once
 drive "$ID3"
 check "reuse: the kept box is started again" "$(st "$ID3" box):$(grep -c 'reusing box' "$T/state/runs/$ID3/drive.log")" "$B2:1"
+check "adopt: an earlier lead's box is adopted (after the refused request)" "$(grep -c "^adopt $B2 " "$T/boxes/calls.log"):$(test -f "$T/boxes/$B2/orphan" && echo orphan || echo led)" "2:led"
+check "adopt: the adopted box gets both secrets again" \
+  "$(grep -c '^factory-github --as GH_TOKEN --policy .*github-worker.json --policy-arg owner=acme --policy-arg repo=widget --policy-arg push_owner=acme --policy-arg push_repo=widget$' "$T/boxes/$B2/rebinds"):$(grep -c '^factory-typesafe --as TYPESAFE_API_KEY --route api.typesafe.ai$' "$T/boxes/$B2/rebinds")" "1:1"
+check "reuse: the lead's worker skills are copied in" "$(test -f "$T/boxes/$B2/home/.claude/skills/feature-from-issue/SKILL.md" && echo yes)" yes
 check "reuse: no new box" "$(set -- "$T/boxes"/sbx_*; echo $#)" 2
 check "reuse: the rerun passes" "$(st "$ID3" outcome)" pass
 check "blocked: logged for the person, then waited out" "$(grep -c 'waiting on a person (blocked:question)' "$T/state/runs/$ID3/drive.log")" 1
@@ -437,7 +449,7 @@ check "adr: the checks after approval (implement, code review, publish) get the 
 unset STUB_VERIFY
 
 # --- status --------------------------------------------------------------------------
-check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 12
+check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 13
 check "status: shows each run's workflow" "$(bash "$FACTORY" status | grep -c ' bugfix ')" 3
 
 echo
