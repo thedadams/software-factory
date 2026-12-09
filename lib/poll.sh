@@ -20,6 +20,10 @@
 # approving review, or the adr-approved label on the PR, sends it on to
 # implement. A closed PR or issue ends the run as failed.
 #
+# Each poll also archives the worker boxes of closed issues that no run is
+# using. A box an earlier lead kept must be adopted first, which waits for
+# a person (console inbox, F4); that happens in the background.
+#
 # The issue's other labels pick the workflow: one that also carries the bug
 # label (FEATURE_AUTO_BUG_LABEL, default "bug") runs the bugfix workflow;
 # any other runs the feature workflow. A feature issue that also carries
@@ -186,6 +190,39 @@ EOF
     done
   }
 
+  # _sweep_closed: archive the boxes of closed issues once no run uses
+  # them. Adopting a box kept by an earlier lead waits for a person, so it
+  # runs in the background; adopt-<box> holds its pid, or "denied".
+  _sweep_closed() {
+    local boxes box repo num st f pid
+    boxes=$(box_list) || { log "cannot list the worker boxes; will retry"; return 0; }
+    while read -r box repo num; do
+      { [ -n "$box" ] && [ "$repo" != - ] && [ "$num" != - ]; } || continue
+      active_run_for "$repo" "$num" >/dev/null && continue
+      st=$(gh api "repos/$repo/issues/$num" --jq .state 2>/dev/null) \
+        || { log "$repo#$num: cannot read the issue of box $box; will retry"; continue; }
+      [ "$st" = closed ] || continue
+      if box_led "$box"; then
+        if box_archive "$box"; then log "$repo#$num: issue closed; archived box $box"
+        else log "$repo#$num: issue closed; cannot archive box $box; will retry"; fi
+        continue
+      fi
+      f="$STATE/adopt-$box"
+      pid=$(cat "$f" 2>/dev/null)
+      [ "$pid" = denied ] && continue
+      [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && continue
+      log "$repo#$num: issue closed; box $box was kept by an earlier lead; asking a person to approve adopting it to archive it (console inbox, F4)"
+      (
+        if ! box_adopt "$box" "Software factory lead: archive the box of $repo#$num, whose issue is closed"; then
+          echo denied >"$f"; log "$repo#$num: adopting box $box was refused or failed; it is kept (remove $f to ask again)"
+        elif box_archive "$box"; then rm -f "$f"; log "$repo#$num: adopted and archived box $box"
+        else rm -f "$f"; log "$repo#$num: adopted box $box but cannot archive it; will retry"
+        fi
+      ) </dev/null >/dev/null 2>&1 &
+      echo "$!" >"$f"
+    done <<<"$boxes"
+  }
+
   IFS=',' read -r -a repos <<<"${REPOS// /}"
   # Each candidate as "<number> <url> <workflow> <skip-adr|->". gh's --jq
   # takes no --arg, so the labels go in as jq string literals; an empty bug
@@ -206,6 +243,8 @@ EOF
 
   # Parked runs first: they are older than any new issue.
   _resume_parked
+  # After it: a parked run whose issue closed has just finished.
+  _sweep_closed
 
   for repo in "${repos[@]}"; do
     [ -n "$repo" ] || continue

@@ -116,6 +116,12 @@ Nothing here has been started yet. See [Starting it](#starting-it).
    No worker box is left running once its run is done, whether it
    finished, failed, or stopped to ask a person.
 
+   Close the issue to be done with a kept box: each poll archives the
+   boxes of closed issues that no run is using. A box an earlier lead kept
+   must be adopted first, so the poll asks (console inbox, F4) and waits
+   in the background. If you refuse, the box is kept and the poll doesn't
+   ask again until you delete `poll/adopt-<box>` from the lead's state.
+
 ## ADR review
 
 With `FEATURE_ADR_REVIEW=always` (the default), you review and approve

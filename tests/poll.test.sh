@@ -64,21 +64,40 @@ EOF
 
 # --- stub discobox ---------------------------------------------------------------
 # STUB_DISCOBOX_DOWN=1: the lead has no API access (the preflight fails).
+# Worker boxes: $T/boxes/<id>/{repo,issue}; an "orphan" file means an
+# earlier lead kept it; "archived" means `rm` archived it.
+# STUB_ADOPT=deny: a person refuses the adoption.
 cat >"$T/bin/discobox" <<'EOF'
 #!/usr/bin/env bash
 [ "${STUB_DISCOBOX_DOWN:-0}" = 1 ] && { echo "discobox: API access is off for this discobox" >&2; exit 1; }
-[ "$1" = ls ] && exit 0
-echo "stub discobox: unsupported: $*" >&2; exit 2
+B=$STUB_BOXES; echo "$*" >>"$B/calls.log"
+live() { local d; for d in "$B"/sbx_*; do [ -d "$d" ] && [ ! -e "$d/archived" ] && printf '%s\n' "${d##*/}"; done; }
+case "$1" in
+  ls)
+    case "$*" in
+      *"--parent me"*) for b in $(live); do [ -e "$B/$b/orphan" ] || echo "$b"; done ;;
+      *"-o json"*) for b in $(live); do jq -n --arg id "$b" --arg r "$(cat "$B/$b/repo")" --arg n "$(cat "$B/$b/issue")" \
+                     '{id: $id, meta: {tags: {"feature.run": "", "feature.repo": $r, "feature.issue": $n}}}'; done | jq -s '{sandboxes: .}' ;;
+    esac ;;
+  adopt) [ "${STUB_ADOPT:-approve}" = approve ] || exit 1; rm -f "$B/$2/orphan" ;;
+  rm) [ -e "$B/$2/orphan" ] && { echo "403 direct parent permission required" >&2; exit 1; }; touch "$B/$2/archived" ;;
+  *) echo "stub discobox: unsupported: $*" >&2; exit 2 ;;
+esac
 EOF
 chmod +x "$T/bin/gh" "$T/bin/discobox"
 
-export PATH="$T/bin:$PATH" STUB_GH="$T/gh" FACTORY_STATE="$T/state" FACTORY_ENV=/dev/null \
+export PATH="$T/bin:$PATH" STUB_GH="$T/gh" STUB_BOXES="$T/boxes" FACTORY_STATE="$T/state" FACTORY_ENV=/dev/null \
   FEATURE_AUTO_REPOS=libarrie/libarrie FEATURE_AUTO_ALLOW=thedadams FEATURE_AUTO_MAX_ACTIVE=3 \
   FEATURE_AUTO_PR_MODE=draft
 
 # issue <n> <labeller> <labels...>: an open issue whose last db:build label
 # event was by <labeller>.
-reset() { for r in libarrie__libarrie acme__other; do echo '{"labels":[],"issues":[]}' >"$T/gh/$r.json"; done; rm -rf "$T/state"; mkdir -p "$T/state"; : >"$T/gh/calls.log"; }
+reset() { for r in libarrie__libarrie acme__other; do echo '{"labels":[],"issues":[]}' >"$T/gh/$r.json"; done; rm -rf "$T/state" "$T/boxes"; mkdir -p "$T/state" "$T/boxes"; : >"$T/gh/calls.log"; }
+# wbox <id> <issue> [orphan]: a worker box for libarrie/libarrie#<issue>.
+wbox() { mkdir -p "$T/boxes/$1"; echo libarrie/libarrie >"$T/boxes/$1/repo"; echo "$2" >"$T/boxes/$1/issue"; [ -z "${3:-}" ] || touch "$T/boxes/$1/orphan"; }
+archived() { [ -e "$T/boxes/$1/archived" ] && echo yes || echo no; }
+# settle <file>: wait (up to 5s) for a background adoption to finish.
+settle() { for _ in $(seq 50); do { [ ! -e "$1" ] || [ "$(cat "$1")" = denied ]; } && return; sleep 0.1; done; }
 issue() {
   local repo=${REPO:-libarrie/libarrie} n=$1 who=$2 f; shift 2
   f="$T/gh/${repo//\//__}.json"
@@ -247,6 +266,31 @@ check "adr: a parked run holds no slot" "$(labels_of 3)" "db:building"
 reset; issue 66 thedadams db:adr-review; pr 67; parked r66 66 67
 OUT=$(bash "$FACTORY" start https://github.com/libarrie/libarrie/issues/66 2>&1); RC=$?
 check "adr: a parked run is still the issue's run" "$RC" 1
+
+# --- closed issues: archive their boxes ---------------------------------------------
+reset; issue 70 thedadams db:done; on 70 '.state = "closed"'; wbox sbx_a 70
+issue 71 thedadams db:failed; wbox sbx_b 71
+run
+check "sweep: a closed issue's box is archived" "$(archived sbx_a)" yes
+check "sweep: an open issue's box is kept" "$(archived sbx_b)" no
+
+reset; issue 72 thedadams db:building; on 72 '.state = "closed"'; wbox sbx_a 72
+mkdir -p "$T/state/runs/r72"; echo '{"repo":"libarrie/libarrie","issue":"72","status":"running"}' >"$T/state/runs/r72/state.json"
+run
+check "sweep: a box a run is still using is kept" "$(archived sbx_a)" no
+
+reset; issue 73 thedadams db:adr-review; pr 74; parked r73 73 74; on 73 '.state = "closed"'; wbox sbx_a 73
+run
+check "sweep: a parked run's box is archived once its closed issue ends it" "$(st r73 status):$(archived sbx_a)" finished:yes
+
+reset; issue 75 thedadams db:done; on 75 '.state = "closed"'; wbox sbx_a 75 orphan
+run; settle "$T/state/poll/adopt-sbx_a"
+check "sweep: a kept box is adopted, then archived" "$(grep -c '^adopt sbx_a' "$T/boxes/calls.log"):$(archived sbx_a)" 1:yes
+
+reset; issue 76 thedadams db:done; on 76 '.state = "closed"'; wbox sbx_a 76 orphan
+STUB_ADOPT=deny run; settle "$T/state/poll/adopt-sbx_a"
+run
+check "sweep: a refused adoption keeps the box and is not asked again" "$(grep -c '^adopt sbx_a' "$T/boxes/calls.log"):$(archived sbx_a)" 1:no
 
 # --- capacity ------------------------------------------------------------------------
 reset

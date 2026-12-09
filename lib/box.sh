@@ -83,6 +83,11 @@ box_find() {
 }
 
 box_start() { "$DISCOBOX" start "$1" >/dev/null; }
+# box_list: "<box> <repo> <issue>" for each worker box that is not archived.
+box_list() {
+  "$DISCOBOX" ls -o json --tag feature.run \
+    | jq -r '.sandboxes[] | "\(.id) \(.meta.tags["feature.repo"] // "-") \(.meta.tags["feature.issue"] // "-")"'
+}
 # box_led <box>: this lead leads the box. A box an earlier lead created was
 # released when that lead went away, and must be adopted before use.
 box_led() { "$DISCOBOX" ls -q --parent me 2>/dev/null | grep -qxF "$1"; }

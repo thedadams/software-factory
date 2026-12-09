@@ -19,6 +19,8 @@ FACTORY_DIR=$(cd "$(dirname "$0")/.." && pwd)
 . "$FACTORY_DIR/lib/common.sh"
 # shellcheck source=../lib/poll.sh
 . "$FACTORY_DIR/lib/poll.sh"
+# shellcheck source=../lib/box.sh
+. "$FACTORY_DIR/lib/box.sh"
 
 usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
