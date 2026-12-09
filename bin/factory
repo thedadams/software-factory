@@ -84,7 +84,9 @@ cmd_drive() {
     rm -rf "$lock"; mkdir "$lock" || exit 1
   fi
   echo $$ >"$lock/pid"
-  trap 'rm -rf "$lock"' EXIT
+  # Expanded now: $lock is local, and is gone when the EXIT trap runs.
+  # shellcheck disable=SC2064
+  trap "rm -rf '$lock'" EXIT
   drive "$id"
 }
 

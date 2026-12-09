@@ -272,6 +272,7 @@ check "run: exits 0" "$RC" 0
 check "run: one box created" "$B" sbx_1
 check "run: passes" "$(st "$ID" outcome)" pass
 check "run: finished" "$(st "$ID" status)" finished
+check "run: the driver's lock is released" "$([ -e "$T/state/runs/$ID/drive.lock" ] && echo held || echo free):$(grep -c unbound <<<"$OUT")" free:0
 check "run: the worker did every phase, in order" "$(tr '\n' ' ' <"$T/boxes/$B/phases")" \
   "intake:1 workspace:1 plan:1 plan:1 design-revise:1 design-revise:2 implement:1 implement:2 code-fix:1 publish:1 report:1 "
 check "run: the box is named for the issue" "$(cat "$T/boxes/$B/name")" "feature widget#1"
