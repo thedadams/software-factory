@@ -71,13 +71,14 @@ cat >"$T/bin/discobox" <<'EOF'
 #!/usr/bin/env bash
 [ "${STUB_DISCOBOX_DOWN:-0}" = 1 ] && { echo "discobox: API access is off for this discobox" >&2; exit 1; }
 B=$STUB_BOXES; echo "$*" >>"$B/calls.log"
-live() { local d; for d in "$B"/sbx_*; do [ -d "$d" ] && [ ! -e "$d/archived" ] && printf '%s\n' "${d##*/}"; done; }
+live() { local d; for d in "$B"/sbx_*; do [ -d "$d" ] && printf '%s\n' "${d##*/}"; done; }   # archived too, as discobox lists them
 case "$1" in
   ls)
     case "$*" in
       *"--parent me"*) for b in $(live); do [ -e "$B/$b/orphan" ] || echo "$b"; done ;;
       *"-o json"*) for b in $(live); do jq -n --arg id "$b" --arg r "$(cat "$B/$b/repo")" --arg n "$(cat "$B/$b/issue")" \
-                     '{id: $id, meta: {tags: {"feature.run": "", "feature.repo": $r, "feature.issue": $n}}}'; done | jq -s '{sandboxes: .}' ;;
+                     --arg s "$([ -e "$B/$b/archived" ] && echo archived || echo stopped)" \
+                     '{id: $id, runtime: {state: $s}, meta: {tags: {"feature.run": "", "feature.repo": $r, "feature.issue": $n}}}'; done | jq -s '{sandboxes: (if length == 0 then null else . end)}' ;;   # discobox prints null for none
     esac ;;
   adopt) [ "${STUB_ADOPT:-approve}" = approve ] || exit 1; rm -f "$B/$2/orphan" ;;
   rm) [ -e "$B/$2/orphan" ] && { echo "403 direct parent permission required" >&2; exit 1; }; touch "$B/$2/archived" ;;
@@ -154,6 +155,7 @@ check "start: the run names the issue, its repo and pr mode" \
 check "start: workflow labels created" "$(jq '.labels | length' "$T/gh/libarrie__libarrie.json")" 8
 run
 check "idempotent: second poll starts nothing" "$(runs)" 1
+check "sweep: no boxes is not an error" "$(grep -c 'cannot list the worker boxes' "$T/state/poll/poll.log")" 0
 
 # --- skip-adr ----------------------------------------------------------------------
 # skip_by <n> <labeller>: <labeller> added db:skip-adr to issue <n>.
@@ -273,6 +275,8 @@ issue 71 thedadams db:failed; wbox sbx_b 71
 run
 check "sweep: a closed issue's box is archived" "$(archived sbx_a)" yes
 check "sweep: an open issue's box is kept" "$(archived sbx_b)" no
+run
+check "sweep: an archived box is not archived again" "$(grep -c '^rm sbx_a' "$T/boxes/calls.log")" 1
 
 reset; issue 72 thedadams db:building; on 72 '.state = "closed"'; wbox sbx_a 72
 mkdir -p "$T/state/runs/r72"; echo '{"repo":"libarrie/libarrie","issue":"72","status":"running"}' >"$T/state/runs/r72/state.json"

@@ -53,14 +53,16 @@ case $cmd in
     if [ "${STUB_RUN_TABLE:-0}" = 1 ]; then echo "ID $id created"; else printf '{"id":"%s","name":"x"}\n' "$id"; fi ;;
   rename) printf '%s' "$2" >"$(box "$1")/name" ;;
   ls)
-    want=() mine=0; while [ $# -gt 0 ]; do [ "$1" = --tag ] && want+=("$2"); [ "$1" = --parent ] && mine=1; shift; done
+    # Like discobox, archived boxes are listed too, until purged.
+    want=() mine=0 json=0; while [ $# -gt 0 ]; do [ "$1" = --tag ] && want+=("$2"); [ "$1" = --parent ] && mine=1; [ "$1" = json ] && json=1; shift; done
     for d in "$B"/sbx_*; do
       [ -d "$d" ] || continue
-      [ "$(cat "$d/status")" = archived ] && continue
       [ "$mine" = 1 ] && [ -f "$d/orphan" ] && continue   # an earlier lead's box
       ok=1; for t in ${want[@]+"${want[@]}"}; do grep -qx -- "$t" "$d/tags" || { case $t in *=*) ok=0 ;; *) grep -q "^$t\(=\|$\)" "$d/tags" || ok=0 ;; esac; }; done
-      [ "$ok" = 1 ] && basename "$d"
-    done
+      [ "$ok" = 1 ] || continue
+      if [ "$json" = 1 ]; then jq -n --arg id "${d##*/}" --arg s "$(cat "$d/status")" '{id: $id, runtime: {state: $s}}'
+      else basename "$d"; fi
+    done | if [ "$json" = 1 ]; then jq -s '{sandboxes: (if length == 0 then null else . end)}'; else cat; fi
     exit 0 ;;
   start) echo running >"$(box "$1")/status" ;;
   adopt) [ "${STUB_ADOPT:-approve}" = approve ] || exit 1; rm -f "$(box "$1")/orphan" ;;
@@ -306,6 +308,9 @@ check "report: building swapped for done" "$(grep -c 'issue edit .* --remove-lab
 check "report: a passed box with a PR is archived" "$(cat "$T/boxes/$B/status"):$(tag_of "$B" feature.status)" "archived:passed"
 drive "$ID"
 check "rerun: a finished run is left alone" "$RC:$(grep -c 'already finished' <<<"$OUT")" "0:1"
+IDR=$(bash "$FACTORY" start "$URL" --pr-mode ready 2>/dev/null)
+drive "$IDR"
+check "rerun: an archived box is not reused" "$(st "$IDR" box | grep -vx "$B" | wc -l | tr -d ' '):$(grep -c 'reusing box' "$T/state/runs/$IDR/drive.log")" 1:0
 
 # --- intake stops the run ----------------------------------------------------------
 : >"$T/boxes/gh.log"
@@ -334,7 +339,7 @@ check "adopt: an earlier lead's box is adopted (after the refused request)" "$(g
 check "adopt: the adopted box gets both secrets again" \
   "$(grep -c '^factory-github --as GH_TOKEN --policy .*github-worker.json --policy-arg owner=acme --policy-arg repo=widget --policy-arg push_owner=acme --policy-arg push_repo=widget$' "$T/boxes/$B2/rebinds"):$(grep -c '^factory-typesafe --as TYPESAFE_API_KEY --route api.typesafe.ai$' "$T/boxes/$B2/rebinds")" "1:1"
 check "reuse: the lead's worker skills are copied in" "$(test -f "$T/boxes/$B2/home/.claude/skills/feature-from-issue/SKILL.md" && echo yes)" yes
-check "reuse: no new box" "$(set -- "$T/boxes"/sbx_*; echo $#)" 2
+check "reuse: no new box" "$(set -- "$T/boxes"/sbx_*; echo $#)" 3
 check "reuse: the rerun passes" "$(st "$ID3" outcome)" pass
 check "blocked: logged for the person, then waited out" "$(grep -c 'waiting on a person (blocked:question)' "$T/state/runs/$ID3/drive.log")" 1
 
@@ -450,7 +455,7 @@ check "adr: the checks after approval (implement, code review, publish) get the 
 unset STUB_VERIFY
 
 # --- status --------------------------------------------------------------------------
-check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 13
+check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 14
 check "status: shows each run's workflow" "$(bash "$FACTORY" status | grep -c ' bugfix ')" 3
 
 echo

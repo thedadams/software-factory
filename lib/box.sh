@@ -78,15 +78,17 @@ box_rebind() {
 # kept. A box from the other workflow holds the wrong run, so it is not
 # reused.
 box_find() {
-  "$DISCOBOX" ls -q --tag feature.run --tag "feature.repo=$1" --tag "feature.issue=$2" \
-    --tag "feature.workflow=${3:-feature}" 2>/dev/null | head -n 1
+  "$DISCOBOX" ls -o json --tag feature.run --tag "feature.repo=$1" --tag "feature.issue=$2" \
+    --tag "feature.workflow=${3:-feature}" 2>/dev/null \
+    | jq -r 'first((.sandboxes // [])[] | select(.runtime.state != "archived") | .id) // empty'
 }
 
 box_start() { "$DISCOBOX" start "$1" >/dev/null; }
 # box_list: "<box> <repo> <issue>" for each worker box that is not archived.
+# `discobox ls` lists archived boxes too, until they are purged.
 box_list() {
   "$DISCOBOX" ls -o json --tag feature.run \
-    | jq -r '.sandboxes[] | "\(.id) \(.meta.tags["feature.repo"] // "-") \(.meta.tags["feature.issue"] // "-")"'
+    | jq -r '(.sandboxes // [])[] | select(.runtime.state != "archived") | "\(.id) \(.meta.tags["feature.repo"] // "-") \(.meta.tags["feature.issue"] // "-")"'
 }
 # box_led <box>: this lead leads the box. A box an earlier lead created was
 # released when that lead went away, and must be adopted before use.
