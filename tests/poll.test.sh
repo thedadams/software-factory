@@ -296,6 +296,16 @@ STUB_ADOPT=deny run; settle "$T/state/poll/adopt-sbx_a"
 run
 check "sweep: a refused adoption keeps the box and is not asked again" "$(grep -c '^adopt sbx_a' "$T/boxes/calls.log"):$(archived sbx_a)" 1:no
 
+# --- the build label on an issue that still has a run --------------------------------
+reset; issue 80 thedadams db:build; pr 81; parked r80 80 81
+run; run; run
+check "relabel: a parked run's issue gets adr-review back, and no failure" \
+  "$(runs):$(labels_of 80):$(find "$T/state/poll" -name "failures-*" | wc -l | tr -d " ")" "1:db:adr-review:0"
+reset; issue 82 thedadams db:build
+mkdir -p "$T/state/runs/r82"; echo '{"repo":"libarrie/libarrie","issue":"82","status":"running"}' >"$T/state/runs/r82/state.json"
+run
+check "relabel: a running run's issue gets building back" "$(runs):$(labels_of 82)" "1:db:building"
+
 # --- capacity ------------------------------------------------------------------------
 reset
 issue 1 thedadams db:building; issue 2 thedadams db:building

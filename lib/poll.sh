@@ -56,7 +56,7 @@ poll_once() {
   local L_ADR_REVIEW="$PREFIX:adr-review" L_ADR_APPROVED="$PREFIX:adr-approved" L_SKIP_ADR="$PREFIX:skip-adr"
   # shellcheck disable=SC2034 # LOG_TAG is read by log() in lib/common.sh
   local LOG_FILE="$STATE/poll.log" LOG_TAG=poll
-  local repo active=0 launched=0 resumed=0 n candidates num url workflow skip adr skipper who out bug_json skip_json list_jq repos=()
+  local repo active=0 launched=0 resumed=0 n candidates num url workflow skip adr skipper who out bug_json skip_json list_jq existing right repos=()
 
   [[ "$PREFIX" =~ ^[A-Za-z0-9._-]+$ ]] || { log "error: FEATURE_AUTO_LABEL_PREFIX must match [A-Za-z0-9._-]+"; return 1; }
   [[ "$MAX_ACTIVE" =~ ^[0-9]+$ ]] || { log "error: FEATURE_AUTO_MAX_ACTIVE must be a number"; return 1; }
@@ -258,6 +258,17 @@ EOF
       who=$(_labeller "$repo" "$num") || { log "$repo#$num: cannot read issue events; will retry"; continue; }
       if [ -z "$who" ] || ! _allowed "$who"; then
         log "$repo#$num: label added by '${who:-unknown}', who is not allowed; skipped"
+        continue
+      fi
+      # The build label on an issue that still has a run (a person moved
+      # it by hand): no new run, and no failure. Put back the label that
+      # says where the run is.
+      if existing=$(active_run_for "$repo" "$num"); then
+        if [ "$(rget "$existing" status)" = parked ]; then right=$L_ADR_REVIEW; else right=$L_BUILDING; fi
+        if _swap "$repo" "$num" "$L_BUILD" "$right"; then
+          [ "$right" = "$L_BUILDING" ] && active=$((active + 1))
+          log "$repo#$num: run $existing is still $(rget "$existing" status); put back $right instead of starting another"
+        else log "$repo#$num: run $existing is still $(rget "$existing" status); cannot relabel; will retry"; fi
         continue
       fi
       if [ "$active" -ge "$MAX_ACTIVE" ]; then

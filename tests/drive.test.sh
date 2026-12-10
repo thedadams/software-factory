@@ -452,10 +452,38 @@ check "adr: approved, the run implements and finishes" "$(st "$AID" outcome):$(t
   "pass:implement:1 code-fix:1 publish:1 report:1 "
 check "adr: the checks after approval (implement, code review, publish) get the approved ADR's hash" \
   "$(grep -c "FEATURE_ADR_SHA256=$(st "$AID" adr_sha256)" "$T/boxes/calls.log")" 3
+
+# A relabel after a stop starts a new run. An earlier run that had this
+# same ADR approved in this same PR spares it the review; feedback since
+# that approval does not.
+PRIOR=acme__widget__10-20000101T000000Z; mkdir -p "$T/state/runs/$PRIOR"
+jq -n --arg id "$PRIOR" --arg sha "$SHA1" '{id: $id, repo: "acme/widget", issue: "10", status: "finished", outcome: "fail",
+  adr_step: "approved", adr_sha256: $sha, pr_url: "https://github.com/acme/widget/pull/9", adr_seen_review: "700", adr_seen_comment: "800"}' \
+  >"$T/state/runs/$PRIOR/state.json"
+printf '[{"id":700,"user":{"login":"thedadams"},"state":"COMMENTED"},{"id":701,"user":{"login":"mallory"},"state":"COMMENTED"},{"id":702,"user":{"login":"thedadams"},"state":"APPROVED"}]' \
+  >"$T/boxes/api/repos_acme_widget_pulls_9_reviews.json"
+: >"$T/boxes/gh.log"
+newbranch() { git --git-dir="$T/origin.git" branch -q -D feature/1-x; }   # each run here has a new box and branch
+newbranch; RID=$(FEATURE_ADR_REVIEW=always bash "$FACTORY" start https://github.com/acme/widget/issues/10 2>/dev/null)
+FEATURE_AUTO_ALLOW=thedadams drive "$RID"
+check "adr: an earlier approval of the same ADR is not asked for again" \
+  "$(st "$RID" outcome):$(st "$RID" adr_step):$(grep -c "had it approved" "$T/state/runs/$RID/drive.log")" "pass:approved:1"
+check "adr: and its approval label is left alone" "$(grep -c 'DELETE .*db:adr-approved' "$T/boxes/gh.log")" 0
+printf '{"id":801,"user":{"login":"thedadams"}}' | jq -s . >"$T/boxes/api/repos_acme_widget_issues_9_comments.json"
+newbranch; RID2=$(FEATURE_ADR_REVIEW=always bash "$FACTORY" start https://github.com/acme/widget/issues/10 2>/dev/null)
+FEATURE_AUTO_ALLOW=thedadams drive "$RID2"
+check "adr: feedback since that approval asks again" "$(st "$RID2" status):$(st "$RID2" adr_step)" parked:parked
+rm -f "$T/boxes/api/repos_acme_widget_issues_9_comments.json"
+sed -i.bak 's/"adr_sha256": "[^"]*"/"adr_sha256": "other"/' "$T/state/runs/$PRIOR/state.json"
+rset_t "$RID2" --arg status finished
+newbranch; RID3=$(FEATURE_ADR_REVIEW=always bash "$FACTORY" start https://github.com/acme/widget/issues/10 2>/dev/null)
+FEATURE_AUTO_ALLOW=thedadams drive "$RID3"
+check "adr: a changed ADR asks again" "$(st "$RID3" status)" parked
+rset_t "$RID3" --arg status finished
 unset STUB_VERIFY
 
 # --- status --------------------------------------------------------------------------
-check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 14
+check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 18
 check "status: shows each run's workflow" "$(bash "$FACTORY" status | grep -c ' bugfix ')" 3
 
 echo

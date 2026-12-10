@@ -411,6 +411,34 @@ park_for_review() {
   log "parked for ADR review: $url (the box is stopped; comment on the PR, or add $(adr_label adr-approved) to it)"
 }
 
+# adr_approved_before: the id of an earlier run of this issue in which a
+# person approved this same ADR (the lead's own hash) in this same PR, with
+# no feedback from an allowlisted user on the PR since. A relabel after a
+# stop starts a new run, which must not ask for that approval again.
+adr_approved_before() {
+  local id found="" repo num sha url pr seen_r seen_c who
+  repo=$(rget "$RUN" repo) num=$(rget "$RUN" issue) sha=$(rget "$RUN" adr_sha256) url=$(rget "$RUN" pr_url)
+  { [ -n "$sha" ] && [ -n "$url" ]; } || return 1
+  for id in $(run_ids); do
+    [ "$id" != "$RUN" ] && [ "$(rget "$id" repo)" = "$repo" ] && [ "$(rget "$id" issue)" = "$num" ] \
+      && [ "$(rget "$id" adr_step)" = approved ] && [ "$(rget "$id" adr_sha256)" = "$sha" ] \
+      && [ "$(rget "$id" pr_url)" = "$url" ] && found=$id   # the newest wins
+  done
+  [ -n "$found" ] || return 1
+  # Feedback after that approval: what the poll would have resumed on. A
+  # person's approval came with none newer than the run's watermarks.
+  pr=${url##*/}
+  seen_r=$(rget "$found" adr_seen_review | grep . || echo 0) seen_c=$(rget "$found" adr_seen_comment | grep . || echo 0)
+  who=$(gh api "repos/$repo/pulls/$pr/reviews" --paginate \
+          --jq ".[] | select(.id > $seen_r and (.state == \"COMMENTED\" or .state == \"CHANGES_REQUESTED\")) | .user.login" \
+        && gh api "repos/$repo/issues/$pr/comments" --paginate --jq ".[] | select(.id > $seen_c) | .user.login") || return 1
+  while read -r who; do
+    [ -n "$who" ] || continue
+    case ",${FEATURE_AUTO_ALLOW// /}," in *",$who,"*) return 1 ;; esac
+  done <<<"$who"
+  printf '%s' "$found"
+}
+
 # adr_feedback <round>: write the person's new reviews and comments into
 # the box, as <run>/adr-review/round-<n>/feedback.md, and the ids that each
 # need an answer as ids.txt. The lead fetches them, so the worker reads
@@ -444,7 +472,7 @@ adr_feedback() {
 # ADR, put it through the design reviewers again, republish, and park
 # again; on approval, carry on. adr_step remembers where it got to.
 run_adr_review() {
-  local step start round
+  local step start round prior
   while :; do
     step=$(rget "$RUN" adr_step)
     case $step in
@@ -453,6 +481,11 @@ run_adr_review() {
         run_agent_phase adr-publish || return 1
         rset "$RUN" "adr_sha256=$(wstate_get "$BOX" feature.adr.sha256)" "pr_url=$(wstate_get "$BOX" feature.pr_url)" \
           attempt.adr-publish= attempt.adr-revise=
+        if prior=$(adr_approved_before); then
+          rset "$RUN" adr_step=approved
+          log "ADR unchanged since run $prior had it approved in $(rget "$RUN" pr_url), with no feedback since; implementing it"
+          return 0
+        fi
         park_for_review || return 1
         return 2 ;;
       parked)

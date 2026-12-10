@@ -157,6 +157,14 @@ already been through it.
      account. Feedback wins over approval, so you always approve the
      revision you've seen.
    - **A closed PR or issue** ends the run as `db:failed`.
+   - **A new run** of the issue (you added `db:build` again after it
+     stopped to ask you something) doesn't ask again for an approval you
+     already gave. That holds if an earlier run had the same ADR, by the
+     lead's own hash, approved in the same PR, and no allowlisted user has
+     reviewed or commented on the PR since. Otherwise it parks as usual.
+   - **Moving the issue to `db:build` by hand** while its run is parked or
+     still going starts nothing. The poll puts `db:adr-review` or
+     `db:building` back, and the approval goes on the PR as usual.
 4. **Implement.** The lead keeps the approved ADR's hash in its own state,
    as it does for the bugfix reproduction. The implement and code review
    checks refuse an ADR that changed afterwards. If the approved decision
