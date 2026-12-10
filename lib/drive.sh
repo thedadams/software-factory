@@ -255,7 +255,7 @@ check_phase() {
       run_check "$BOX" "$check" "$phase" "$attempt" "$out" "$err"; rc=$?
     case $rc in
       0|1) break ;;
-      124) echo "feature-check: the check timed out after ${FACTORY_CHECK_TIMEOUT:-1800}s" >>"$err"; rc=1; break ;;
+      124) echo "feature-check: the whole check ran past ${FACTORY_CHECK_TIMEOUT:-21600}s (FACTORY_CHECK_TIMEOUT); each verify run alone has FEATURE_VERIFY_TIMEOUT" >>"$err"; rc=1; break ;;
       *) tries=$((tries + 1))
          if [ "$tries" -gt 5 ]; then rc=75; break; fi
          log "check $check could not run (exit $rc); retrying"

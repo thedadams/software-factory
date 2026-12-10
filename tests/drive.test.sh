@@ -228,7 +228,7 @@ body=$(cat)
 p=0.05; case "$body" in *'[blocker]'*|*'[major]'*|*BLOCKING*) p=0.95 ;; esac
 printf '{"answers":{"q":{"type":"noul","noul":%s}}}' "$p"
 EOF
-printf '#!/usr/bin/env bash\nshift\nexec "$@"\n' >"$T/bin/timeout"
+printf '#!/usr/bin/env bash\nwhile [ "${1#-}" != "$1" ]; do shift; done; shift\nexec "$@"\n' >"$T/bin/timeout"   # [--opt=v]... <duration> <cmd>
 cat >"$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$STUB_BOXES/gh.log"

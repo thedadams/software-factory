@@ -245,6 +245,33 @@ FEATURE_VERIFY_EACH_COMMIT=1 expect 0 "each commit: an interrupted check is reco
 check_eq "each commit: recovery returns to the branch" "$(on_branch)" yes
 check_eq "each commit: recovery clears its state" "$([ -e "$T/run/verify-probe.state" ] && echo left || echo gone)" gone
 
+# A commit that changes only the run's ADR builds like its parent; it is
+# skipped. One that changes anything else besides is not.
+reset_state; make_repo; set_meta feature.vcs=git
+mkdir -p "$T/work/docs/adr"; gcommit docs/adr/0001-x.md "docs(adr): x"; CADR=$(git -C "$T/work" rev-parse HEAD)
+gcommit a "feat: a"
+set_meta feature.adr.repo_path=docs/adr/0001-x.md
+set_meta "feature.verify_command=test -f a"
+FEATURE_VERIFY_EACH_COMMIT=1 expect 0 "each commit: a commit that changes only the ADR is skipped" verify-build.sh
+check_eq "each commit: the skip is reported" "$(FEATURE_VERIFY_EACH_COMMIT=1 "$CHECKS/verify-build.sh" 2>/dev/null | grep -c '1 that change only the ADR skipped')" 1
+set_meta feature.adr.repo_path=docs/adr/0002-other.md
+FEATURE_VERIFY_EACH_COMMIT=1 expect 1 "each commit: another run's ADR is not skipped" verify-build.sh
+expect_meta feature.verify.failed_commit "$CADR" "each commit: so that commit is verified"
+set_meta feature.adr.repo_path=docs/adr/0001-x.md
+git -C "$T/work" reset -q --hard "$CADR~1"; mkdir -p "$T/work/docs/adr"
+echo x >"$T/work/docs/adr/0001-x.md"; echo y >"$T/work/z"; git -C "$T/work" add -A
+git -C "$T/work" -c user.email=t@t -c user.name=t commit -q -m "docs(adr): x, and z"; gcommit a "feat: a"
+FEATURE_VERIFY_EACH_COMMIT=1 expect 1 "each commit: a commit with the ADR and more is verified" verify-build.sh
+
+# Each verify run has its own limit, and says so when it runs past it.
+set_meta "feature.verify_command=sleep 5"
+check_eq "timeout: the tip's verify run is cut off, and says why" \
+  "$(FEATURE_VERIFY_TIMEOUT=1 "$CHECKS/verify-build.sh" 2>&1 >/dev/null | grep -c 'did not finish within 1s (FEATURE_VERIFY_TIMEOUT) at the tip')" 1
+set_meta "feature.verify_command=test -f a || sleep 5"
+check_eq "timeout: an earlier commit's run is cut off, and names the commit" \
+  "$(FEATURE_VERIFY_TIMEOUT=1 FEATURE_VERIFY_EACH_COMMIT=1 "$CHECKS/verify-build.sh" 2>&1 >/dev/null | grep -c "at commit .* did not finish within 1s")" 1
+check_eq "timeout: back on the branch after it" "$(on_branch)" yes
+
 # --- code-review-approved (git) ---------------------------------------------
 set_meta "feature.verify_command=true"
 for l in correctness design tests security; do review "$T/run/code-review/attempt-1/$l.md" approved "None"; done

@@ -365,7 +365,8 @@ environment wins.
 | `FEATURE_AUTO_LABEL_PREFIX` | `db` | was `gc`: separate labels, so the two factories never take each other's issues |
 | `FACTORY_POLL_INTERVAL` | `900` | the order's `interval = "15m"` |
 | `FEATURE_VERIFY_COMMAND`, `FEATURE_BASE_BRANCH`, `FEATURE_REQUIRED_LABELS`, `FEATURE_ISSUE_COMMENTS`, `FEATURE_VCS` | empty, empty, empty, `true`, `auto` | the formula's vars |
-| `FEATURE_VERIFY_EACH_COMMIT` | `1` | `feature-from-issue.env` |
+| `FEATURE_VERIFY_EACH_COMMIT` | `1` | `feature-from-issue.env`; commits that change only the run's ADR are skipped |
+| `FEATURE_VERIFY_TIMEOUT` | `1800` | new: the limit on each run of the verify command (the tip, and each earlier commit) |
 | `FEATURE_JUDGE`, `FEATURE_JEV_MODEL`, `FEATURE_JUDGE_ACCEPT`, `_REJECT`, `_FALLBACK_MODEL` | `auto`, `jev-1.14.0`, `0.8`, `0.2`, `haiku` | unchanged |
 | `FACTORY_HARNESS`, `FACTORY_POOL` | `claude-code`, project default | new: the worker box (its size is the pool's) |
 | `FACTORY_GITHUB_SECRET`, `FACTORY_TYPESAFE_SECRET` | `factory-github`, `factory-typesafe` | new: project secret names (empty binds none) |
@@ -373,7 +374,7 @@ environment wins.
 | `FACTORY_LIMIT_GRACE`, `FACTORY_LIMIT_FALLBACK` | `120`, `18300` | `SESSION_WAKE_GRACE`, `_FALLBACK` |
 | `FACTORY_TURN_IDLE`, `FACTORY_MAX_NUDGES` | `30m`, `6` | `SESSION_WAKE_IDLE` (15m), `_MAX_NUDGES` |
 | `FACTORY_QUESTION_WAIT` | `30m` | new: how long a question on screen waits before it goes to the issue |
-| `FACTORY_CHECK_TIMEOUT`, `FACTORY_LANE_TIMEOUT` | `1800`, `3600` | the checks' `timeout` |
+| `FACTORY_CHECK_TIMEOUT`, `FACTORY_LANE_TIMEOUT` | `21600`, `3600` | the checks' `timeout`: a backstop for a whole check, which may verify many commits |
 
 ### Forks
 

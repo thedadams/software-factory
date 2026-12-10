@@ -149,6 +149,9 @@ vcs_require_committed() {
 # killed check left half done.
 
 VERIFY_EACH_COMMIT=${FEATURE_VERIFY_EACH_COMMIT:-0}
+# Each run of the verify command (the tip, and each earlier commit) gets
+# this long on its own; the lead's limit on the whole check is a backstop.
+VERIFY_TIMEOUT=${FEATURE_VERIFY_TIMEOUT:-1800}
 PROBE_TAG="feature-check: verifying"
 PROBE_WORK="" PROBE_STATE="" PROBE_BRANCH="" PROBE_TIP=""
 
@@ -207,16 +210,27 @@ earlier_commits() {
   fi
 }
 
+# adr_only <work> <commit>: the commit changes nothing but the run's ADR.
+# Verifying it only re-verifies its parent, so it is skipped.
+adr_only() {
+  local adr paths
+  adr=$(root_meta feature.adr.repo_path)
+  case $adr in ""|*/../*|../*|/*) return 1 ;; *.md) ;; *) return 1 ;; esac
+  if [ "$(vcs)" = jj ]; then paths=$(jj_q "$1" diff -r "$2" --name-only 2>/dev/null) || return 1
+  else paths=$(git -C "$1" diff-tree --no-commit-id --name-only -r "$2" 2>/dev/null) || return 1; fi
+  [ "$paths" = "$adr" ]
+}
+
 # verify_at <work> <cmd> <log>: run the verify command in a login shell, so
 # the repository's toolchain (direnv, mise, nix) is on PATH as it is for the
-# agent.
+# agent. Exit 124: it ran past FEATURE_VERIFY_TIMEOUT.
 verify_at() {
-  ( cd "$1" && bash -lc "$2" ) >"$3" 2>&1
+  ( cd "$1" && timeout --kill-after=30 "$VERIFY_TIMEOUT" bash -lc "$2" ) >"$3" 2>&1
 }
 
 # run_verify <label>: the deterministic build gate.
 run_verify() {
-  local label=$1 work cmd run_dir base branch head log rc status stamp commits c n=0 subject out
+  local label=$1 work cmd run_dir base branch head log rc status stamp commits c n=0 skipped=0 subject out
   work=$(root_meta feature.work_dir)
   cmd=$(root_meta feature.verify_command)
   run_dir=$(root_meta feature.run_dir)
@@ -246,6 +260,9 @@ run_verify() {
 
   if [ "$rc" -ne 0 ]; then
     [ "$rc" -eq 127 ] && echo "feature-check: exit 127 usually means a tool is missing from PATH; check the repository's toolchain setup in the box" >&2
+    if [ "$rc" -eq 124 ]; then
+      echo "feature-check: verify did not finish within ${VERIFY_TIMEOUT}s (FEATURE_VERIFY_TIMEOUT) at the tip: $cmd. Look for a hang (a test waiting on input, a server never stopped); if it is just slow, a person must raise the limit." >&2
+    fi
     echo "feature-check: verify failed (exit $rc): $cmd" >&2
     echo "feature-check: full log: $log" >&2
     tail -n 40 "$log" >&2
@@ -260,6 +277,7 @@ run_verify() {
       [ "$(vcs)" = jj ] && printf 'probe=%s\n' "$(jj_q "$work" log --no-graph -r @ -T 'change_id' 2>/dev/null)" >>"$PROBE_STATE"
       trap 'probe_restore' EXIT
       for c in $commits; do
+        if adr_only "$work" "$c"; then skipped=$((skipped + 1)); continue; fi
         n=$((n + 1))
         if [ "$(vcs)" = jj ]; then
           subject=$(jj_q "$work" log --no-graph -r "$c" -T 'description.first_line()' 2>/dev/null)
@@ -282,6 +300,9 @@ run_verify() {
             "feature.verify.exit_code=$rc" \
             "feature.verify.last_log=$log" \
             "feature.verify.failed_commit=$c"
+          if [ "$rc" -eq 124 ]; then
+            echo "feature-check: the tip passes, but at commit ${c:0:12} \"$subject\" the verify command did not finish within ${VERIFY_TIMEOUT}s (FEATURE_VERIFY_TIMEOUT): $cmd. Look for a hang in that commit; if it is just slow, a person must raise the limit." >&2
+          fi
           echo "feature-check: the tip passes, but commit ${c:0:12} \"$subject\" does not pass the verify command on its own (exit $rc): $cmd" >&2
           echo "feature-check: every commit on the branch must build and pass by itself, so the history stays bisectable. Fix it in that commit rather than in a later one: jj: make the fix in a new change, then 'jj squash --into <that change>' (or 'jj absorb'); git: 'git commit --fixup ${c:0:12}', then 'GIT_SEQUENCE_EDITOR=: git rebase -i --autosquash origin/$base'. If a later commit is what makes it pass, reorder or combine the commits." >&2
           echo "feature-check: full log: $log" >&2
@@ -292,7 +313,7 @@ run_verify() {
       probe_restore || fail "every commit passed, but the clone could not be moved back to the tip; see above"
       trap - EXIT
     fi
-    echo "verify passed at ${head:0:12} and at each of the $n earlier commits: $cmd"
+    echo "verify passed at ${head:0:12} and at each of the $n earlier commits$([ "$skipped" -gt 0 ] && echo " ($skipped that change only the ADR skipped)"): $cmd"
     return 0
   fi
   echo "verify passed at ${head:0:12}: $cmd"
