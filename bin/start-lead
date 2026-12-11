@@ -4,7 +4,9 @@
 #
 # Run it on your own machine, from a committed checkout of this repository
 # (a box gets committed history only). The lead box:
-#   - runs the shell harness, so it costs no AI usage while it waits;
+#   - runs a shell script as the lead, which costs no AI usage while it waits;
+#   - runs the claude-code harness for you to chat with, the manager
+#     (manager.md); it costs nothing until you type to it;
 #   - starts bin/factory serve at every boot (.discobox/services/10-factory.sh);
 #   - has --discobox-api, so it can create and lead its worker boxes.
 #
@@ -29,7 +31,7 @@ command -v "$DISCOBOX" >/dev/null 2>&1 \
 [ -z "$(git status --porcelain 2>/dev/null)" ] \
   || echo "warning: uncommitted changes stay behind; only committed history goes into the box" >&2
 
-cmd=("$DISCOBOX" run -d -H shell --discobox-api --tag factory.lead
+cmd=("$DISCOBOX" run -d -H claude-code --discobox-api --tag factory.lead
   --description "Software factory lead: polls build labels and drives worker boxes"
   .)
 

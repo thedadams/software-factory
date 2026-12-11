@@ -11,4 +11,7 @@ set -uo pipefail
 # The lead box's source is this repository.
 src=$(jq -r '.sources[] | select(.slug == "primary") | .target' /etc/discobox/sandbox.json 2>/dev/null)
 cd "${src:-$(dirname "$0")/../..}" || exit 1
+# Brief the box's Claude session, the manager. Claude Code reads CLAUDE.md
+# from the parent directories too; there it stays out of this repository.
+ln -sfn "$PWD/manager.md" ../CLAUDE.md 2>/dev/null
 exec bin/factory serve

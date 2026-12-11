@@ -49,6 +49,7 @@ Nothing here has been started yet. See [Starting it](#starting-it).
 | `roles/` | GitHub credential policies for the lead and the workers | (none: Gas City used your own `gh` login) |
 | `.discobox/services/10-factory.sh` | Starts `bin/factory serve` at the lead box's boot | the gc supervisor |
 | `factory.env` | Every setting | the order env tables, `feature-from-issue.env` |
+| `manager.md` | What the lead box's Claude session, the manager, is told | |
 | `bin/start-lead`, `bin/request-access` | Create the lead box; ask for its credentials | |
 | `tests/` | Offline tests with stub `discobox`, `gh`, `claude` and Jev | `tests/` |
 
@@ -285,7 +286,7 @@ Not done yet. When you want to:
 3. **Create the lead box.** `bin/start-lead` prints the command; run it with
    `--yes`:
    ```sh
-   discobox run -d -H shell --discobox-api --tag factory.lead .
+   discobox run -d -H claude-code --discobox-api --tag factory.lead .
    discobox rename <the new box> software-factory
    ```
    - With the beta channel (`brew install discobox-ai/tap/discobox-dev`),
@@ -295,7 +296,8 @@ Not done yet. When you want to:
    - Detach from the lead's shell rather than exiting it. Since discobox
      v0.20.0, a box powers down when its primary terminal's shell exits,
      and the factory stops with it.
-   - The shell harness means no agent runs in the lead.
+   - The lead is still a script. The `claude-code` harness gives the box an
+     idle Claude session, the [manager](#the-manager-session).
    - `.discobox/services/10-factory.sh` starts `bin/factory serve` at boot.
 4. **Ask for the lead's credentials.** In the lead box's shell, run
    `bin/request-access`, then approve both requests in the console's inbox
@@ -325,7 +327,7 @@ the lead gets whatever is pushed to `main`.
      needs GitHub access to clone this private repository.
   2. Create the lead box from GitHub, then name it:
      ```sh
-     discobox run -d -H shell --discobox-api --tag factory.lead --description "Software factory lead: polls build labels and drives worker boxes" thedadams/software-factory
+     discobox run -d -H claude-code --discobox-api --tag factory.lead --description "Software factory lead: polls build labels and drives worker boxes" thedadams/software-factory
      discobox rename <the new box> software-factory
      ```
      On discobox v0.20.0 and later, `--name software-factory` on `run`
@@ -348,6 +350,27 @@ discobox ls --tag feature.run                              # the worker boxes
 discobox capture <box>                                     # what a worker shows
 discobox exec software-factory -- bin/factory start https://github.com/libarrie/libarrie/issues/12
 discobox exec software-factory -- bin/factory start https://github.com/libarrie/libarrie/issues/13 --workflow bugfix
+```
+
+### The manager session
+
+The lead box's Claude session is yours to chat with: ask why a run is
+stuck, have it read logs and worker screens, or have it start runs. It
+costs nothing until you type to it. Open it with `discobox attach
+software-factory`, and detach with Ctrl-A d; exiting it powers the box
+down and stops the factory. At boot the lead's service links `manager.md`
+to `/workspace/CLAUDE.md`, which briefs the session on the factory: where
+its state is, its commands, and to ask before changing anything. It never
+edits the checkout, because the lead updates with `git pull --ff-only`.
+
+A lead created with the `shell` harness gets the manager by switching
+harness. Let its runs reach a quiet point first (parked, or between
+phases), since the box stops:
+
+```sh
+discobox stop software-factory
+discobox admin box update software-factory --harness claude-code
+discobox start software-factory
 ```
 
 ## Settings
