@@ -103,6 +103,16 @@ box_skills() {
   tar -C "$FACTORY_DIR/worker-skills" -cf - . \
     | "$DISCOBOX" exec "$1" -- bash -c 'd="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills"; mkdir -p "$d" && tar -C "$d" -xf -'
 }
+# box_retire_reviews <box> <run-id>: move an earlier run's review rounds and
+# check feedback aside, to previous/before-<run-id>/ in the run directory.
+# A lane counts as done when its review file exists, so a reused box would
+# otherwise re-judge the earlier run's reviews instead of writing new ones.
+box_retire_reviews() {
+  box_exec "$1" bash -c 'cd "$HOME/'"$RUN_HOME_DIR"'" 2>/dev/null || exit 0
+    set -- design-review code-review feedback; old=()
+    for d; do [ -e "$d" ] && old+=("$d"); done
+    [ ${#old[@]} -eq 0 ] || { mkdir -p "previous/before-$0" && mv "${old[@]}" "previous/before-$0/"; }' "$2"
+}
 box_stop() { "$DISCOBOX" stop "$1" >/dev/null; }
 # box_archive: `discobox rm` archives; a person can still bring it back.
 box_archive() { "$DISCOBOX" rm "$1" >/dev/null; }

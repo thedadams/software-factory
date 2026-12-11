@@ -126,8 +126,12 @@ ensure_box() {
           || { fail_run start "adopting kept box $BOX was refused or failed"; return 1; }
         box_rebind "$BOX" "$repo" || { fail_run start "cannot give adopted box $BOX its secrets"; return 1; }
         log "adopted box $BOX and bound its secrets"
+      else
+        # Bindings last only so long; one kept past that has lost them.
+        box_rebind "$BOX" "$repo" || log "could not renew the secrets of $BOX; it keeps the ones it has"
       fi
       box_start "$BOX" || { fail_run start "cannot start kept box $BOX"; return 1; }
+      box_retire_reviews "$BOX" "$RUN" || { fail_run start "cannot move the earlier run's reviews aside in $BOX"; return 1; }
       box_skills "$BOX" || log "could not refresh the worker skills in $BOX; it keeps the ones it has"
       box_tag "$BOX" "feature.run_id=$RUN" feature.phase=starting feature.status=running
     else
@@ -491,6 +495,8 @@ run_adr_review() {
       parked)
         case $(rget "$RUN" adr_resume) in
           approved|revise)
+            # A review can outlast the worker's secret bindings.
+            box_rebind "$BOX" "$(rget "$RUN" repo)" || log "could not renew the secrets of $BOX; it keeps the ones it has"
             box_start "$BOX" || { fail_run adr-review "cannot start box $BOX"; return 1; }
             box_tag "$BOX" feature.status=running
             box_wait "$BOX" 20s >/dev/null || log "the harness did not report ready; carrying on" ;;

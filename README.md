@@ -79,8 +79,14 @@ Nothing here has been started yet. See [Starting it](#starting-it).
    adopt`) and waits for you to approve that in the console inbox (F4).
    It then gives the box its two secrets again, since the earlier lead's
    delegation went with it. A refused adoption fails the run at `start`.
-   Either way, the lead copies its current worker skills into the reused
-   box, which would otherwise keep the ones it was created with.
+   A box this lead kept gets its secrets bound again too, since bindings
+   expire; so does a box resumed after ADR review. Either way, the lead
+   copies its current worker skills into the reused box, which would
+   otherwise keep the ones it was created with, and moves the earlier
+   run's `design-review/`, `code-review/` and `feedback/` to
+   `previous/before-<run-id>/` in the run directory. A reviewer lane
+   counts as done when its review file exists, so left in place they
+   would be judged again instead of new reviews being written.
 3. **Phases.** For each phase the lead types
    `Use the feature-from-issue skill, phase <name> (attempt N of M).` and
    waits for the turn to end. Then it streams `checks/lib.sh` plus that

@@ -333,7 +333,14 @@ STUB_ADOPT=deny drive "$ID3"
 check "adopt: a refused adoption fails the run at start" "$(st "$ID3" failed_phase):$(cat "$T/boxes/$B2/status")" "start:stopped"
 ID3=$(bash "$FACTORY" start "$URL2" 2>/dev/null)
 echo intake >"$T/boxes/$B2/block-on"   # the worker asks a person once
+# An earlier run's reviews and feedback, left in the kept box.
+OLD="$T/boxes/$B2/home/feature-run"; mkdir -p "$OLD/code-review/attempt-1" "$OLD/feedback"
+echo "[major] stale" >"$OLD/code-review/attempt-1/design.md"; echo stale >"$OLD/feedback/implement-1.txt"
 drive "$ID3"
+check "reuse: the earlier run's reviews are moved aside" \
+  "$(cat "$OLD/previous/before-$ID3/code-review/attempt-1/design.md"):$(cat "$OLD/previous/before-$ID3/feedback/implement-1.txt")" "[major] stale:stale"
+check "reuse: the code review is written anew, not taken from the earlier run" \
+  "$(reviews "$OLD/code-review/attempt-1" correctness design tests security):$(grep -c stale "$OLD/code-review/attempt-1/design.md")" "4:0"
 check "reuse: the kept box is started again" "$(st "$ID3" box):$(grep -c 'reusing box' "$T/state/runs/$ID3/drive.log")" "$B2:1"
 check "adopt: an earlier lead's box is adopted (after the refused request)" "$(grep -c "^adopt $B2 " "$T/boxes/calls.log"):$(test -f "$T/boxes/$B2/orphan" && echo orphan || echo led)" "2:led"
 check "adopt: the adopted box gets both secrets again" \
@@ -341,6 +348,13 @@ check "adopt: the adopted box gets both secrets again" \
 check "reuse: the lead's worker skills are copied in" "$(test -f "$T/boxes/$B2/home/.claude/skills/feature-from-issue/SKILL.md" && echo yes)" yes
 check "reuse: no new box" "$(set -- "$T/boxes"/sbx_*; echo $#)" 3
 check "reuse: the rerun passes" "$(st "$ID3" outcome)" pass
+# A box this lead kept itself gets its secrets renewed too.
+URL4=https://github.com/acme/widget/issues/4
+ID4=$(bash "$FACTORY" start "$URL4" 2>/dev/null); STUB_SCENARIO=needs_info drive "$ID4"; B4=$(st "$ID4" box)
+ID4=$(bash "$FACTORY" start "$URL4" 2>/dev/null); drive "$ID4"
+check "reuse: a led box is reused, not adopted" "$(st "$ID4" box):$(grep -c "^adopt $B4 " "$T/boxes/calls.log")" "$B4:0"
+check "reuse: a led box gets both secrets renewed" \
+  "$(grep -c '^factory-github --as GH_TOKEN ' "$T/boxes/$B4/rebinds"):$(grep -c '^factory-typesafe --as TYPESAFE_API_KEY ' "$T/boxes/$B4/rebinds")" "1:1"
 check "blocked: logged for the person, then waited out" "$(grep -c 'waiting on a person (blocked:question)' "$T/state/runs/$ID3/drive.log")" 1
 
 # --- a manual run's labels are left alone -----------------------------------------
@@ -437,6 +451,7 @@ printf '{"id":601,"user":{"login":"thedadams"},"body":"Add a flag too."}' >"$T/b
 rset_t() { local f="$T/state/runs/$1/state.json"; shift; jq -n --slurpfile s "$f" '$s[0] + $ARGS.named' "$@" >"$f.tmp" && mv "$f.tmp" "$f"; }
 rset_t "$AID" --arg status running --arg adr_resume revise --arg adr_new_reviews 501 --arg adr_new_comments 601
 drive "$AID"
+check "adr: resuming renews the box's secrets" "$(grep -c -e '^factory-github ' -e '^factory-typesafe ' "$T/boxes/$AB/rebinds")" 2
 check "adr: revise, review again, republish, park again" "$(tr '\n' ' ' <"$T/boxes/$AB/phases")" \
   "intake:1 workspace:1 plan:1 plan:1 design-revise:1 design-revise:2 adr-publish:1 adr-revise:1 design-revise:3 adr-publish:1 "
 check "adr: the person's words reach the worker" "$(grep -c -e 'Use JSON.' -e 'Why not streaming?' -e 'Add a flag too.' "$ARUN/adr-review/round-1/feedback.md")" 3
@@ -483,7 +498,7 @@ rset_t "$RID3" --arg status finished
 unset STUB_VERIFY
 
 # --- status --------------------------------------------------------------------------
-check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 18
+check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 20
 check "status: shows each run's workflow" "$(bash "$FACTORY" status | grep -c ' bugfix ')" 3
 
 echo
