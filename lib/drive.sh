@@ -11,6 +11,8 @@
 #            -> plan (root cause) -> design review loop
 #            -> fix (verified, the bug no longer shows) -> code review loop
 #            -> publish -> report (always)
+#   conflict: resolve (rebase the PR the factory opened onto its base,
+#            verified, pushed); the poll starts it when that PR conflicts
 #
 # Each phase is a turn of the worker's Claude session (typed in with
 # `discobox send`, awaited with `discobox wait`), then a check script the
@@ -54,6 +56,9 @@ fix           agent  3 verify-fix
 code-review   review 4 bugfix-code-review-approved
 publish       agent  2 publish-recorded
 "
+CONFLICT_PHASES="
+resolve       agent  3 conflict-resolved
+"
 # The ADR review's own worker phases, which run inside the adr-review
 # phase rather than in order.
 SUB_PHASES="
@@ -68,6 +73,7 @@ use_workflow() {
   case $WORKFLOW in
     feature) PHASE_TABLE=$FEATURE_PHASES SKILL=feature-from-issue ;;
     bugfix) PHASE_TABLE=$BUGFIX_PHASES SKILL=bugfix-from-issue ;;
+    conflict) PHASE_TABLE=$CONFLICT_PHASES SKILL=feature-from-issue ;;
     *) return 1 ;;
   esac
 }
@@ -557,7 +563,9 @@ report_run() {
   local outcome pr_url msg
   outcome=$(rget "$RUN" outcome); outcome=${outcome:-pass}
   rset "$RUN" "outcome=$outcome" phase=report
-  if [ -n "$BOX" ]; then
+  pr_url=$(rget "$RUN" pr_url)
+  # A conflict run tells its PR itself; it has no report to write.
+  if [ -n "$BOX" ] && [ "$WORKFLOW" != conflict ]; then
     box_tag "$BOX" feature.phase=report
     if [ "$(rget "$RUN" sent)" != report:1 ]; then
       msg="Use the $SKILL skill, phase \`report\`. The run's outcome is $outcome."
@@ -587,6 +595,13 @@ report_run() {
 
 # ------------------------------------------------------------------ main
 
+# conflict_ready: a conflict run's worker reads its PR from run.json.
+conflict_ready() {
+  [ "$WORKFLOW" = conflict ] || return 0
+  [ -n "$(rget "$RUN" pr_url)" ] || { fail_run start "a conflict run needs its pull request (pr_url)"; return 1; }
+  wstate_set "$BOX" "feature.pr_url=$(rget "$RUN" pr_url)" || { fail_run start "cannot record the pull request in $BOX"; return 1; }
+}
+
 # drive <run-id>: drive one run to the end. Safe to run again after a stop.
 drive() {
   local phase started=0 kind rc
@@ -598,7 +613,7 @@ drive() {
   [ "$(rget "$RUN" status)" = parked ] && { log "parked for ADR review; the poll resumes it"; return 0; }
   use_workflow "$(rget "$RUN" workflow | grep . || echo feature)" || die "run $RUN has an unknown workflow '$(rget "$RUN" workflow)'"
   BOX=""
-  if [ -z "$(rget "$RUN" outcome)" ] && ensure_box; then
+  if [ -z "$(rget "$RUN" outcome)" ] && ensure_box && conflict_ready; then
     for phase in $(phase_names); do
       # Resume: skip the phases before the recorded one.
       [ "$started" = 1 ] || [ "$phase" = "$(rget "$RUN" phase)" ] || [ -z "$(rget "$RUN" phase)" ] || continue

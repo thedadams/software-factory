@@ -42,7 +42,7 @@ Nothing here has been started yet. See [Starting it](#starting-it).
 | `lib/poll.sh` | The label poller | `scripts/poll-labels.sh`, `orders/feature-from-issue-poll.toml` |
 | `lib/limits.sh` | Usage-limit reset times | `assets/session-wake/wake.sh` |
 | `lib/box.sh` | Every discobox call, in one place | gc sessions, nudges |
-| `checks/` | The check gates, run inside the worker box | `checks/` (beads replaced by `run.json`) |
+| `checks/` | The check gates, run inside the worker box (`conflict-resolved.sh` for conflict runs) | `checks/` (beads replaced by `run.json`) |
 | `worker-skills/feature-from-issue/` | The worker's skill: one file per phase | `prompts/*.md` |
 | `worker-skills/bugfix-from-issue/` | The bugfix worker's skill, made from the feature skill | |
 | `reviewers/` | The reviewer lanes, run as fresh headless sessions: seven for features, five more (`bugfix-*`) for bug fixes, which share the two security lanes | `prompts/dr-*.md`, `prompts/cr-*.md` |
@@ -224,6 +224,36 @@ A rerun reuses a kept box of the same workflow only. The run state keeps
 the `feature.*` key names, so both workflows share the checks' library.
 Both workflows also share the sticky issue comment. Start one by hand with
 `bin/factory start <url> --workflow bugfix`.
+
+## Conflicting pull requests
+
+Each poll checks the PRs of issues the factory finished (`db:done`, still
+open). When GitHub says one conflicts with its base branch, the poll starts
+a **conflict run**: the issue moves to `db:building`, taking a run slot,
+and a fresh box runs one phase, `resolve`:
+
+- rebase the PR's branch onto the base branch, resolving each conflict in
+  the commit where it arises and keeping what both sides meant;
+- run the verify command;
+- push the rewritten branch with a lease on the tip it replaced
+  (`--force-with-lease`, or jj's own check), never a plain `--force`, so
+  a commit pushed meanwhile is never lost. This is the only phase allowed
+  to replace a pushed branch;
+- comment on the PR saying it was rebased, what conflicted and how it was
+  resolved.
+
+The `conflict-resolved` check requires the pushed branch to sit on the
+base branch's current tip with no merge commits, and verify to pass there
+(on every commit too, with `FEATURE_VERIFY_EACH_COMMIT=1`). On a pass the issue goes
+back to `db:done` and the box is archived. If a conflict needs a decision
+about behavior, the worker asks it on the PR and the issue gets
+`db:needs-info`; otherwise a failure gets `db:failed` and the box is kept.
+
+Each PR is tried once per commit of its base branch: `poll/conflict-<repo>-<pr>`
+in the lead's state holds the base commit last tried, so a run that cannot
+resolve it waits until the base moves on. To try again sooner, delete
+that file and put `db:done` back on the issue. Remove `db:done` from an
+issue to stop the factory watching its PR.
 
 ### What the lead handles that Gas City needed extra parts for
 

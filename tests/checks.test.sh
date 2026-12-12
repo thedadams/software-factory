@@ -214,6 +214,26 @@ set_meta "feature.verify_command=echo boom >&2; exit 3"
 expect 1 "verify: red command fails" verify-build.sh
 expect_meta feature.verify.exit_code 3 "verify: exit code recorded"
 
+# --- conflict-resolved (git) --------------------------------------------------
+# The PR's branch is pushed; then main moves on.
+reset_state; make_repo; set_meta feature.vcs=git; set_meta "feature.verify_command=true"
+commit_work; git -C "$T/work" push -q push feature/1-x
+git -C "$T/rig" -c user.email=t@t -c user.name=t commit -q --allow-empty -m "feat: main moves"
+git -C "$T/rig" push -q origin main
+expect 1 "conflict: a branch without the base's tip fails" conflict-resolved.sh
+git -C "$T/work" fetch -q origin
+OLD=$(git -C "$T/work" rev-parse HEAD)
+git -C "$T/work" -c user.email=t@t -c user.name=t merge -q --no-edit origin/main
+git -C "$T/work" push -q push feature/1-x
+expect 1 "conflict: a merge commit instead of a rebase fails" conflict-resolved.sh
+git -C "$T/work" reset -q --hard "$OLD"
+git -C "$T/work" -c user.email=t@t -c user.name=t rebase -q origin/main
+expect 1 "conflict: a rebase not pushed yet fails" conflict-resolved.sh
+git -C "$T/work" push -q --force-with-lease push feature/1-x
+expect 0 "conflict: rebased, pushed and green passes" conflict-resolved.sh
+set_meta "feature.verify_command=exit 4"
+expect 1 "conflict: a red verify at the tip fails" conflict-resolved.sh
+
 # --- verify each commit (git) -------------------------------------------------
 gcommit() { # gcommit <file> <message>: add a file and commit it
   echo "$1" >"$T/work/$1"; git -C "$T/work" add "$1"

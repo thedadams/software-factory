@@ -44,16 +44,21 @@ case "$1 $2" in
   "label create")
     f=$(db "$(opt repo "$@")")
     jq --arg l "$3" '.labels += [$l]' "$f" >"$f.tmp" && mv "$f.tmp" "$f" ;;
+  "api repos/"*/branches/*)
+    # repos/<owner>/<repo>/branches/<b>: the base's tip, .base_sha in the data.
+    IFS=/ read -r _ o r _ _ <<<"$2"
+    jq -c '{commit: {sha: (.base_sha // "base1")}}' "$(db "$o/$r")" | jq -r "$(jqarg "$@")" ;;
   "api repos/"*)
     # repos/<owner>/<repo>/(issues|pulls)/<n>[/<what>]. A pull request is
-    # an issue here too, with reviews and comments.
+    # an issue here too, with reviews and comments; .mergeable is null
+    # unless a test sets it.
     IFS=/ read -r _ o r _ num what <<<"$2"
     case $what in
       events) f='.events // []' ;;
       labels) f='.labels | map({name: .})' ;;
       reviews) f='.reviews // []' ;;
       comments) f='.comments // []' ;;
-      "") f='{state: (.state // "open")}' ;;
+      "") f='{state: (.state // "open"), mergeable: .mergeable, base: {ref: "main"}}' ;;
       *) echo "stub gh: unsupported: $*" >&2; exit 2 ;;
     esac
     jq -c --argjson n "$num" ".issues[] | select(.number == \$n) | $f" "$(db "$o/$r")" \
@@ -126,6 +131,13 @@ parked() {
     '{id: $id, repo: "libarrie/libarrie", issue: $n, url: "https://github.com/libarrie/libarrie/issues/\($n)",
       workflow: "feature", adr_review: "always", status: "parked", phase: "adr-review", adr_step: "parked",
       pr_url: $pr, adr_seen_review: "10", adr_seen_comment: "20"}' >"$T/state/runs/$1/state.json"
+}
+# finished <id> <issue> <pr>: a run that passed and opened PR <pr>.
+finished() {
+  mkdir -p "$T/state/runs/$1"
+  jq -n --arg id "$1" --arg n "$2" --arg pr "https://github.com/libarrie/libarrie/pull/$3" \
+    '{id: $id, repo: "libarrie/libarrie", issue: $n, url: "https://github.com/libarrie/libarrie/issues/\($n)",
+      workflow: "feature", status: "finished", outcome: "pass", pr_url: $pr}' >"$T/state/runs/$1/state.json"
 }
 st() { jq -r --arg k "$2" '.[$k] // ""' "$T/state/runs/$1/state.json"; }
 labels_of() { local repo=${REPO:-libarrie/libarrie}; jq -r --argjson n "$1" '.issues[] | select(.number == $n) | .labels | join(",")' "$T/gh/${repo//\//__}.json"; }
@@ -305,6 +317,35 @@ reset; issue 82 thedadams db:build
 mkdir -p "$T/state/runs/r82"; echo '{"repo":"libarrie/libarrie","issue":"82","status":"running"}' >"$T/state/runs/r82/state.json"
 run
 check "relabel: a running run's issue gets building back" "$(runs):$(labels_of 82)" "1:db:building"
+
+# --- conflicting pull requests ------------------------------------------------------
+reset; issue 80 thedadams db:done; pr 81; on 81 '.mergeable = false'; finished r80 80 81
+run
+C=$(run_of libarrie/libarrie 80 | jq -r 'select(.workflow == "conflict") | "\(.pr_url) \(.phase) \(.status)"')
+check "conflict: a done issue's conflicting PR starts a conflict run" "$C" "https://github.com/libarrie/libarrie/pull/81 resolve new"
+check "conflict: the issue holds a slot while it runs" "$(labels_of 80)" db:building
+check "conflict: the base's tip tried is recorded" "$(cat "$T/state/poll/conflict-libarrie__libarrie-81")" base1
+
+# The run ends (whatever its outcome) and the issue is done again.
+for d in "$T/state/runs"/*/; do jq '.status = "finished"' "$d/state.json" >"$d/s" && mv "$d/s" "$d/state.json"; done
+on 80 '.labels = ["db:done"]'
+run
+check "conflict: not tried again on the same base" "$(runs):$(labels_of 80)" 2:db:done
+f="$T/gh/libarrie__libarrie.json"; jq '.base_sha = "base2"' "$f" >"$f.tmp" && mv "$f.tmp" "$f"
+run
+check "conflict: tried again once the base moves" "$(runs):$(labels_of 80)" 3:db:building
+
+reset; issue 82 thedadams db:done; pr 83; finished r82 82 83
+run
+check "conflict: a PR GitHub has not judged yet is left alone" "$(runs):$(labels_of 82)" 1:db:done
+on 83 '.mergeable = true'; run
+check "conflict: a mergeable PR is left alone" "$(runs)" 1
+on 83 '.mergeable = false | .state = "closed"'; run
+check "conflict: a closed PR is left alone" "$(runs)" 1
+
+reset; issue 84 thedadams db:failed; pr 85; on 85 '.mergeable = false'; finished r84 84 85
+run
+check "conflict: only issues the factory finished are watched" "$(runs)" 1
 
 # --- capacity ------------------------------------------------------------------------
 reset

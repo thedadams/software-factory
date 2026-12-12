@@ -198,6 +198,14 @@ case $phase in
     fi
     "$STUB_RS" set "feature.step.$phase=pass" ;;
   code-fix) "$STUB_RS" set feature.step.code-fix=pass ;;
+  resolve)
+    # The PR's branch, with main merged in, verified and pushed.
+    "$STUB_RS" get feature.pr_url >"$d/pr-seen"
+    git remote add push "$STUB_ORIGIN" 2>/dev/null || true
+    git fetch -q origin; git checkout -q -B feature/20-c origin/main
+    echo c >c.txt; git add c.txt; git commit -q -m "feat: c"; git push -q push feature/20-c
+    "$STUB_RS" set "feature.run_dir=$RUN_DIR" feature.vcs=git feature.base_branch=main feature.branch=feature/20-c \
+      feature.push_repo=acme/widget "feature.work_dir=$WORK" feature.verify_command=true feature.step.resolve=pass ;;
   publish) "$STUB_RS" set feature.pr_url=https://github.com/acme/widget/pull/9 feature.step.publish=pass ;;
   report) echo "report" >"$RUN_DIR/report.md"; "$STUB_RS" set "feature.report_path=$RUN_DIR/report.md" feature.step.report=pass ;;
 esac
@@ -427,6 +435,17 @@ BID3=$(bash "$FACTORY" start https://github.com/acme/widget/issues/5 --workflow 
 drive "$BID3"
 check "bugfix: a kept feature box for the same issue is not reused" "$(st "$BID3" box | grep -vxc "$B5")" 1
 
+# --- a conflict run -----------------------------------------------------------------
+: >"$T/boxes/gh.log"
+start_conflict() { bash -c '. "$1/lib/common.sh"; . "$1/lib/poll.sh"; start_run "$2" ready conflict "" "$3"' _ "$HERE/.." "$@" 2>/dev/null; }
+check "conflict: a run needs its pull request" "$(start_conflict https://github.com/acme/widget/issues/20 "" || echo refused)" refused
+CID=$(start_conflict https://github.com/acme/widget/issues/20 https://github.com/acme/widget/pull/21)
+drive "$CID"; CB=$(st "$CID" box)
+check "conflict: only the resolve phase runs, with no report" "$(tr '\n' ' ' <"$T/boxes/$CB/phases")" "resolve:1 "
+check "conflict: the worker is given the pull request" "$(cat "$T/boxes/$CB/pr-seen")" https://github.com/acme/widget/pull/21
+check "conflict: the run passes and its box is archived" "$(st "$CID" outcome):$(cat "$T/boxes/$CB/status")" pass:archived
+check "conflict: building swapped back for done" "$(grep -c 'issue edit .*issues/20 --remove-label db:building --add-label db:done' "$T/boxes/gh.log")" 1
+
 # --- a feature run with ADR review -------------------------------------------------
 : >"$T/boxes/gh.log"; mkdir -p "$T/boxes/api"
 export STUB_VERIFY=true   # the ADR commits come before the code
@@ -498,7 +517,7 @@ rset_t "$RID3" --arg status finished
 unset STUB_VERIFY
 
 # --- status --------------------------------------------------------------------------
-check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 20
+check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 21
 check "status: shows each run's workflow" "$(bash "$FACTORY" status | grep -c ' bugfix ')" 3
 
 echo

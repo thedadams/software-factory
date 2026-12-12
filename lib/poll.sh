@@ -24,6 +24,13 @@
 # using. A box an earlier lead kept must be adopted first, which waits for
 # a person (console inbox, F4); that happens in the background.
 #
+# Each poll also watches the pull requests of issues the factory finished
+# (<p>:done, still open): one that conflicts with its base branch starts a
+# conflict run, which rebases it onto the base, verifies and pushes. It holds a
+# run slot and the building label while it works. It is tried once per
+# commit of the base branch (poll/conflict-<repo>-<pr> holds the last one
+# tried), so a run that cannot resolve it waits for the base to move.
+#
 # The issue's other labels pick the workflow: one that also carries the bug
 # label (FEATURE_AUTO_BUG_LABEL, default "bug") runs the bugfix workflow;
 # any other runs the feature workflow. A feature issue that also carries
@@ -52,7 +59,7 @@ poll_once() {
   local BUG_LABEL=${FEATURE_AUTO_BUG_LABEL-bug}
   local MAX_LAUNCH_FAILURES=3
   local STATE="$FACTORY_STATE/poll"
-  local L_BUILD="$PREFIX:build" L_BUILDING="$PREFIX:building" L_FAILED="$PREFIX:failed"
+  local L_BUILD="$PREFIX:build" L_BUILDING="$PREFIX:building" L_FAILED="$PREFIX:failed" L_DONE="$PREFIX:done"
   local L_ADR_REVIEW="$PREFIX:adr-review" L_ADR_APPROVED="$PREFIX:adr-approved" L_SKIP_ADR="$PREFIX:skip-adr"
   # shellcheck disable=SC2034 # LOG_TAG is read by log() in lib/common.sh
   local LOG_FILE="$STATE/poll.log" LOG_TAG=poll
@@ -223,6 +230,49 @@ EOF
     done <<<"$boxes"
   }
 
+  # _resolve_conflicts: a conflict run for each finished issue whose pull
+  # request conflicts with its base, once per base commit.
+  _resolve_conflicts() {
+    local repo issues num url id pr_url pr st mergeable base sha f out
+    for repo in "${repos[@]}"; do
+      [ -n "$repo" ] || continue
+      issues=$(gh issue list --repo "$repo" --label "$L_DONE" --state open --limit 100 --json number,url \
+        --jq '.[] | "\(.number) \(.url)"') || { log "$repo: cannot list $L_DONE issues; will retry"; continue; }
+      while read -r num url; do
+        [ -n "$num" ] || continue
+        active_run_for "$repo" "$num" >/dev/null && continue
+        # The PR of the issue's newest run that recorded one.
+        pr_url=""
+        for id in $(run_ids); do
+          [ "$(rget "$id" repo)" = "$repo" ] && [ "$(rget "$id" issue)" = "$num" ] && [ -n "$(rget "$id" pr_url)" ] \
+            && pr_url=$(rget "$id" pr_url)
+        done
+        [ -n "$pr_url" ] || continue
+        pr=${pr_url##*/}
+        # mergeable is null while GitHub works it out: the next poll sees it.
+        read -r st mergeable base < <(gh api "repos/$repo/pulls/$pr" --jq '"\(.state) \(.mergeable) \(.base.ref)"' 2>/dev/null)
+        [ "${st:-}" = open ] && [ "${mergeable:-}" = false ] || continue
+        sha=$(gh api "repos/$repo/branches/$base" --jq .commit.sha 2>/dev/null) && [ -n "$sha" ] \
+          || { log "$repo#$num: cannot read $base's tip; will retry"; continue; }
+        f="$STATE/conflict-${repo//\//__}-$pr"
+        [ "$(cat "$f" 2>/dev/null)" = "$sha" ] && continue
+        if [ "$active" -ge "$MAX_ACTIVE" ]; then
+          log "$repo#$num: $pr_url conflicts with $base; waiting for a slot ($active of $MAX_ACTIVE runs active)"; continue
+        fi
+        out=$(start_preflight 2>&1) || { log "$repo#$num: preflight failed; will retry: $out"; continue; }
+        _swap "$repo" "$num" "$L_DONE" "$L_BUILDING" || { log "$repo#$num: cannot claim; will retry"; continue; }
+        if out=$(start_run "$url" "$PR_MODE" conflict "" "$pr_url" 2>&1); then
+          echo "$sha" >"$f"
+          active=$((active + 1)); launched=$((launched + 1))
+          log "$repo#$num: $pr_url conflicts with $base (${sha:0:12}); conflict run $(tail -n 1 <<<"$out") started"
+        else
+          _swap "$repo" "$num" "$L_BUILDING" "$L_DONE"
+          log "$repo#$num: cannot start a conflict run; will retry: $(tail -n 1 <<<"$out")"
+        fi
+      done <<<"$issues"
+    done
+  }
+
   IFS=',' read -r -a repos <<<"${REPOS// /}"
   # Each candidate as "<number> <url> <workflow> <skip-adr|->". gh's --jq
   # takes no --arg, so the labels go in as jq string literals; an empty bug
@@ -245,6 +295,8 @@ EOF
   _resume_parked
   # After it: a parked run whose issue closed has just finished.
   _sweep_closed
+  # Finished work before new work, as with parked runs.
+  _resolve_conflicts
 
   for repo in "${repos[@]}"; do
     [ -n "$repo" ] || continue
@@ -312,16 +364,20 @@ start_preflight() {
   "${DISCOBOX:-discobox}" ls -q >/dev/null 2>&1 || { echo "the discobox API refuses this box (was it started with --discobox-api?)"; return 1; }
 }
 
-# start_run <issue-url> <pr-mode> [feature|bugfix] [adr-review]: record a
-# new run; `serve` drives it. adr-review (always or never) overrides
-# FEATURE_ADR_REVIEW. Prints the run id.
+# start_run <issue-url> <pr-mode> [feature|bugfix|conflict] [adr-review]
+# [pr-url]: record a new run; `serve` drives it. adr-review (always or
+# never) overrides FEATURE_ADR_REVIEW. A conflict run needs the PR it
+# resolves. Prints the run id.
 start_run() {
   local url=$1 pr_mode=$2 workflow=${3:-feature} owner name num id existing
   [[ "$url" =~ ^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/([0-9]+)$ ]] \
     || { echo "not a GitHub issue URL: $url" >&2; return 1; }
   owner=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]} num=${BASH_REMATCH[3]}
   case "$pr_mode" in none|draft|ready) ;; *) echo "pr mode must be none, draft, or ready" >&2; return 1 ;; esac
-  case "$workflow" in feature|bugfix) ;; *) echo "workflow must be feature or bugfix" >&2; return 1 ;; esac
+  case "$workflow" in feature|bugfix|conflict) ;; *) echo "workflow must be feature, bugfix or conflict" >&2; return 1 ;; esac
+  local pr_url=${5:-}
+  [ "$workflow" != conflict ] || [[ "$pr_url" =~ ^https://github\.com/$owner/$name/pull/[0-9]+$ ]] \
+    || { echo "a conflict run needs a pull request of $owner/$name, not '$pr_url'" >&2; return 1; }
   # ADR review needs a PR to hold the ADR, and is for features only.
   local adr=${4:-${FEATURE_ADR_REVIEW:-always}}
   case "$adr" in always|never) ;; *) echo "the ADR review must be always or never" >&2; return 1 ;; esac
@@ -340,7 +396,8 @@ start_run() {
     [ -e "$(run_dir "$id")" ] || return 1
     n=$((n + 1)); id="$base-$n"
   done
+  local first=intake; [ "$workflow" = conflict ] && first=resolve
   rset "$id" "id=$id" "url=$url" "repo=$owner/$name" "issue=$num" "pr_mode=$pr_mode" "workflow=$workflow" "adr_review=$adr" \
-    status=new phase=intake "created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
+    "pr_url=$pr_url" status=new "phase=$first" "created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
   printf '%s\n' "$id"
 }
