@@ -115,16 +115,18 @@ Nothing here has been started yet. See [Starting it](#starting-it).
    - the worker writes `report.md` and the sticky issue comment;
    - the lead swaps `db:building` for `db:done`, `db:needs-info` or
      `db:failed`;
-   - a passed run with a PR has its box archived (`discobox rm`; a person
-     can still bring it back);
+   - a passed run with a PR has its box stopped and kept, tagged
+     `feature.status=passed`, until the PR is merged or closed. Adding
+     `db:build` again reruns in that box;
    - any other run's box is stopped and kept for inspection, tagged
      `feature.status=needs-human` when it is waiting on a person.
 
    No worker box is left running once its run is done, whether it
    finished, failed, or stopped to ask a person.
 
-   Close the issue to be done with a kept box: each poll archives the
-   boxes of closed issues that no run is using. A box an earlier lead kept
+   Each poll archives (`discobox rm`; a person can still bring it back)
+   the kept boxes no run is using whose issue is closed or whose PR is
+   merged or closed. A box an earlier lead kept
    must be adopted first, so the poll asks (console inbox, F4) and waits
    in the background. If you refuse, the box is kept and the poll doesn't
    ask again until you delete `poll/adopt-<box>` from the lead's state.
@@ -245,7 +247,7 @@ and a fresh box runs one phase, `resolve`:
 The `conflict-resolved` check requires the pushed branch to sit on the
 base branch's current tip with no merge commits, and verify to pass there
 (on every commit too, with `FEATURE_VERIFY_EACH_COMMIT=1`). On a pass the issue goes
-back to `db:done` and the box is archived. If a conflict needs a decision
+back to `db:done` and the box is kept until the PR is merged or closed. If a conflict needs a decision
 about behavior, the worker asks it on the PR and the issue gets
 `db:needs-info`; otherwise a failure gets `db:failed` and the box is kept.
 

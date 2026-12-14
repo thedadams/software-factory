@@ -20,8 +20,8 @@
 # approving review, or the adr-approved label on the PR, sends it on to
 # implement. A closed PR or issue ends the run as failed.
 #
-# Each poll also archives the worker boxes of closed issues that no run is
-# using. A box an earlier lead kept must be adopted first, which waits for
+# Each poll also archives the worker boxes no run is using whose issue is
+# closed or whose PR is merged or closed. A box an earlier lead kept must be adopted first, which waits for
 # a person (console inbox, F4); that happens in the background.
 #
 # Each poll also watches the pull requests of issues the factory finished
@@ -197,28 +197,45 @@ EOF
     done
   }
 
-  # _sweep_closed: archive the boxes of closed issues once no run uses
-  # them. Adopting a box kept by an earlier lead waits for a person, so it
+  # _pr_of <repo> <number>: the PR of the issue's newest run that recorded one.
+  _pr_of() {
+    local id url=""
+    for id in $(run_ids); do
+      [ "$(rget "$id" repo)" = "$1" ] && [ "$(rget "$id" issue)" = "$2" ] && [ -n "$(rget "$id" pr_url)" ] \
+        && url=$(rget "$id" pr_url)
+    done
+    printf '%s' "$url"
+  }
+  # _sweep_closed: archive a box once no run uses it and its issue is
+  # closed or its PR merged or closed. Adopting a box kept by an earlier lead waits for a person, so it
   # runs in the background; adopt-<box> holds its pid, or "denied".
   _sweep_closed() {
-    local boxes box repo num st f pid
+    local boxes box repo num st f pid url why
     boxes=$(box_list) || { log "cannot list the worker boxes; will retry"; return 0; }
     while read -r box repo num; do
       { [ -n "$box" ] && [ "$repo" != - ] && [ "$num" != - ]; } || continue
       active_run_for "$repo" "$num" >/dev/null && continue
       st=$(gh api "repos/$repo/issues/$num" --jq .state 2>/dev/null) \
         || { log "$repo#$num: cannot read the issue of box $box; will retry"; continue; }
-      [ "$st" = closed ] || continue
+      why="issue closed"
+      if [ "$st" != closed ]; then
+        url=$(_pr_of "$repo" "$num"); [ -n "$url" ] || continue
+        # A merged PR is closed too.
+        st=$(gh api "repos/$repo/pulls/${url##*/}" --jq .state 2>/dev/null) \
+          || { log "$repo#$num: cannot read $url of box $box; will retry"; continue; }
+        [ "$st" = closed ] || continue
+        why="$url merged or closed"
+      fi
       if box_led "$box"; then
-        if box_archive "$box"; then log "$repo#$num: issue closed; archived box $box"
-        else log "$repo#$num: issue closed; cannot archive box $box; will retry"; fi
+        if box_archive "$box"; then log "$repo#$num: $why; archived box $box"
+        else log "$repo#$num: $why; cannot archive box $box; will retry"; fi
         continue
       fi
       f="$STATE/adopt-$box"
       pid=$(cat "$f" 2>/dev/null)
       [ "$pid" = denied ] && continue
       [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && continue
-      log "$repo#$num: issue closed; box $box was kept by an earlier lead; asking a person to approve adopting it to archive it (console inbox, F4)"
+      log "$repo#$num: $why; box $box was kept by an earlier lead; asking a person to approve adopting it to archive it (console inbox, F4)"
       (
         if ! box_adopt "$box" "Software factory lead: archive the box of $repo#$num, whose issue is closed"; then
           echo denied >"$f"; log "$repo#$num: adopting box $box was refused or failed; it is kept (remove $f to ask again)"
@@ -233,7 +250,7 @@ EOF
   # _resolve_conflicts: a conflict run for each finished issue whose pull
   # request conflicts with its base, once per base commit.
   _resolve_conflicts() {
-    local repo issues num url id pr_url pr st mergeable base sha f out
+    local repo issues num url pr_url pr st mergeable base sha f out
     for repo in "${repos[@]}"; do
       [ -n "$repo" ] || continue
       issues=$(gh issue list --repo "$repo" --label "$L_DONE" --state open --limit 100 --json number,url \
@@ -241,12 +258,7 @@ EOF
       while read -r num url; do
         [ -n "$num" ] || continue
         active_run_for "$repo" "$num" >/dev/null && continue
-        # The PR of the issue's newest run that recorded one.
-        pr_url=""
-        for id in $(run_ids); do
-          [ "$(rget "$id" repo)" = "$repo" ] && [ "$(rget "$id" issue)" = "$num" ] && [ -n "$(rget "$id" pr_url)" ] \
-            && pr_url=$(rget "$id" pr_url)
-        done
+        pr_url=$(_pr_of "$repo" "$num")
         [ -n "$pr_url" ] || continue
         pr=${pr_url##*/}
         # mergeable is null while GitHub works it out: the next poll sees it.

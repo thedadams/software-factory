@@ -308,6 +308,12 @@ STUB_ADOPT=deny run; settle "$T/state/poll/adopt-sbx_a"
 run
 check "sweep: a refused adoption keeps the box and is not asked again" "$(grep -c '^adopt sbx_a' "$T/boxes/calls.log"):$(archived sbx_a)" 1:no
 
+reset; issue 77 thedadams db:done; pr 78; finished r77 77 78; on 78 '.state = "closed"'; wbox sbx_a 77
+issue 79 thedadams db:done; pr 90; finished r79 79 90; wbox sbx_b 79
+run
+check "sweep: a merged or closed PR's box is archived" "$(archived sbx_a)" yes
+check "sweep: an open PR's box is kept" "$(archived sbx_b)" no
+
 # --- the build label on an issue that still has a run --------------------------------
 reset; issue 80 thedadams db:build; pr 81; parked r80 80 81
 run; run; run

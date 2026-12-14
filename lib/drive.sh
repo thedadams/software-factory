@@ -546,9 +546,10 @@ label_result() {
 }
 
 # report_run: the teardown. The worker writes the report and the issue
-# comment; the lead relabels the issue and archives the box on a pass with a
-# PR, or stops and keeps it for inspection otherwise. Either way no worker
-# box is left running once its run is done: finished, failed, or waiting on
+# comment; the lead relabels the issue and stops the box, which it keeps:
+# until its PR is merged or closed on a pass with a PR, or for inspection
+# otherwise (the poll archives it then). Either way no worker box is left
+# running once its run is done: finished, failed, or waiting on
 # a person, whose question is on the issue by then.
 report_run() {
   local outcome pr_url msg
@@ -573,7 +574,7 @@ report_run() {
   if [ -n "$BOX" ]; then
     if [ "$outcome" = pass ] && [ -n "$pr_url" ]; then
       box_tag "$BOX" feature.status=passed
-      box_archive "$BOX" && log "archived box $BOX; the work is in $pr_url"
+      box_stop "$BOX" && log "stopped box $BOX and kept it until $pr_url is merged or closed"
     else
       if [ -n "$(rget "$RUN" needs_human)" ]; then box_tag "$BOX" feature.status=needs-human
       else box_tag "$BOX" "feature.status=$outcome"; fi

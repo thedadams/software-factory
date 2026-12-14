@@ -315,12 +315,12 @@ check "checks: run.json records the judged verdicts" \
   "approved approved pass"
 check "report: the PR is recorded" "$(st "$ID" pr_url)" https://github.com/acme/widget/pull/9
 check "report: building swapped for done" "$(grep -c 'issue edit .* --remove-label db:building --add-label db:done' "$T/boxes/gh.log")" 1
-check "report: a passed box with a PR is archived" "$(cat "$T/boxes/$B/status"):$(tag_of "$B" feature.status)" "archived:passed"
+check "report: a passed box with a PR is stopped and kept" "$(cat "$T/boxes/$B/status"):$(tag_of "$B" feature.status)" "stopped:passed"
 drive "$ID"
 check "rerun: a finished run is left alone" "$RC:$(grep -c 'already finished' <<<"$OUT")" "0:1"
 IDR=$(bash "$FACTORY" start "$URL" --pr-mode ready 2>/dev/null)
 drive "$IDR"
-check "rerun: an archived box is not reused" "$(st "$IDR" box | grep -vx "$B" | wc -l | tr -d ' '):$(grep -c 'reusing box' "$T/state/runs/$IDR/drive.log")" 1:0
+check "rerun: the kept box of a passed run is reused" "$(st "$IDR" box):$(grep -c 'reusing box' "$T/state/runs/$IDR/drive.log")" "$B:1"
 
 # --- intake stops the run ----------------------------------------------------------
 : >"$T/boxes/gh.log"
@@ -356,7 +356,7 @@ check "adopt: an earlier lead's box is adopted (after the refused request)" "$(g
 check "adopt: the adopted box gets both secrets again" \
   "$(grep -c '^factory-github --as GH_TOKEN --policy .*github-worker.json --policy-arg owner=acme --policy-arg repo=widget --policy-arg push_owner=acme --policy-arg push_repo=widget$' "$T/boxes/$B2/rebinds"):$(grep -c '^factory-typesafe --as TYPESAFE_API_KEY --route api.typesafe.ai$' "$T/boxes/$B2/rebinds")" "1:1"
 check "reuse: the lead's worker skills are copied in" "$(test -f "$T/boxes/$B2/home/.claude/skills/feature-from-issue/SKILL.md" && echo yes)" yes
-check "reuse: no new box" "$(set -- "$T/boxes"/sbx_*; echo $#)" 3
+check "reuse: no new box" "$(set -- "$T/boxes"/sbx_*; echo $#)" 2
 check "reuse: the rerun passes" "$(st "$ID3" outcome)" pass
 # A box this lead kept itself gets its secrets renewed too.
 URL4=https://github.com/acme/widget/issues/4
@@ -444,7 +444,7 @@ CID=$(start_conflict https://github.com/acme/widget/issues/20 https://github.com
 drive "$CID"; CB=$(st "$CID" box)
 check "conflict: only the resolve phase runs, with no report" "$(tr '\n' ' ' <"$T/boxes/$CB/phases")" "resolve:1 "
 check "conflict: the worker is given the pull request" "$(cat "$T/boxes/$CB/pr-seen")" https://github.com/acme/widget/pull/21
-check "conflict: the run passes and its box is archived" "$(st "$CID" outcome):$(cat "$T/boxes/$CB/status")" pass:archived
+check "conflict: the run passes and its box is kept" "$(st "$CID" outcome):$(cat "$T/boxes/$CB/status")" pass:stopped
 check "conflict: building swapped back for done" "$(grep -c 'issue edit .*issues/20 --remove-label db:building --add-label db:done' "$T/boxes/gh.log")" 1
 
 # --- a feature run with ADR review -------------------------------------------------
