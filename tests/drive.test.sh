@@ -90,13 +90,15 @@ case $cmd in
     if [ -f "$d/block-on" ] && grep -q "phase \`$(cat "$d/block-on")\`" "$d/last" 2>/dev/null; then
       rm "$d/block-on"; echo "blocked:question r$n"; exit 0
     fi
-    # stuck-on: the same, but nobody answers: a wait with --for times out
-    # until the question is dismissed.
+    # stuck-on: the same, but the person takes a while: waits with --for
+    # time out, and the third wait without one sees the answer.
     if [ -f "$d/stuck-on" ] && grep -q "phase \`$(cat "$d/stuck-on")\`" "$d/last" 2>/dev/null; then
       rm "$d/stuck-on"; touch "$d/stuck"; echo "blocked:question r$n"; exit 0
     fi
     if [ -f "$d/stuck" ]; then
       case " $* " in *" --for "*) echo "timed out" >&2; exit 124 ;; esac
+      s=$(( $(cat "$d/stuck-waits" 2>/dev/null || echo 0) + 1 )); echo "$s" >"$d/stuck-waits"
+      [ "$s" -ge 3 ] && { rm "$d/stuck"; echo "finished r$n"; exit 0; }
       echo "blocked:question r$n"; exit 0
     fi
     echo "finished r$n" ;;
@@ -386,16 +388,15 @@ check "needs-human: the report is told to put it on the issue" "$(grep -c 'a per
 check "needs-human: labelled needs-info" "$(grep -c -- '--add-label db:needs-info' "$T/boxes/gh.log")" 1
 check "needs-human: the box is stopped, tagged for a person" "$(cat "$T/boxes/$B5/status"):$(tag_of "$B5" feature.status)" "stopped:needs-human"
 
-# --- a person must decide: a question in the box nobody answers ---------------
+# --- a question in the box that waits for its answer ---------------------------
 : >"$T/boxes/gh.log"
 ID6=$(bash "$FACTORY" start https://github.com/acme/widget/issues/6 2>/dev/null)
 echo plan >"$T/boxes/next-stuck-on"   # the next box made asks at plan
 drive "$ID6"; B6=$(st "$ID6" box)
-check "question: unanswered, the run stops" "$(st "$ID6" outcome):$(st "$ID6" failed_phase)" "fail:plan"
-check "question: the screen goes to the issue" "$(st "$ID6" needs_human | grep -c '^the worker asked: (screen of '"$B6"')')" 1
-check "question: the question is dismissed before the report" "$(grep -c "^send-key $B6 Escape" "$T/boxes/calls.log")" 1
-check "question: labelled needs-info" "$(grep -c -- '--add-label db:needs-info' "$T/boxes/gh.log")" 1
-check "question: the box is stopped" "$(cat "$T/boxes/$B6/status"):$(tag_of "$B6" feature.status)" "stopped:needs-human"
+check "question: waited for with no time limit, and the run passes" "$(st "$ID6" outcome):$(st "$ID6" needs_human)" "pass:"
+check "question: never dismissed" "$(grep -c "^send-key $B6 Escape" "$T/boxes/calls.log")" 0
+check "question: no needs-info" "$(grep -c -- '--add-label db:needs-info' "$T/boxes/gh.log")" 0
+check "worker env: Claude Code's 2-minute auto-block is off" "$(grep -c '^CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1$' "$T/boxes/$B6/env")" 1
 
 # --- a run that prints no JSON: the box is found by its tag ---------------------
 ID7=$(bash "$FACTORY" start https://github.com/acme/widget/issues/7 2>/dev/null)

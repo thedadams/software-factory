@@ -269,9 +269,11 @@ issue to stop the factory watching its PR.
 - **Questions.** A worker that needs a person's decision records it
   (`feature.needs_human`) and stops the phase rather than asking in the
   chat. If it asks in the chat anyway (`blocked`), the run is tagged
-  `feature.status=needs-input` and you have `FACTORY_QUESTION_WAIT` (30m) to
-  answer it in the box (`discobox attach <box>`). After that the lead
-  dismisses the question, and the run ends the same way. Either way the
+  `feature.status=needs-input` and waits, however long it takes, for you
+  to answer it in the box (`discobox attach <box>`). Permission prompts
+  wait the same way: worker boxes set
+  `CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1`, so Claude Code does not
+  refuse them after 2 minutes. A recorded decision ends the run: the
   worker asks the question in a new, ordinary comment on the issue (no
   status line or marker, so it reads like a teammate asking and notifies
   the issue's participants), the issue is labelled `db:needs-info`, and the
@@ -432,7 +434,6 @@ environment wins.
 | `FACTORY_REVIEW_MODEL` | Claude Code's default | new: the reviewer lanes |
 | `FACTORY_LIMIT_GRACE`, `FACTORY_LIMIT_FALLBACK` | `120`, `18300` | `SESSION_WAKE_GRACE`, `_FALLBACK` |
 | `FACTORY_TURN_IDLE`, `FACTORY_MAX_NUDGES` | `30m`, `6` | `SESSION_WAKE_IDLE` (15m), `_MAX_NUDGES` |
-| `FACTORY_QUESTION_WAIT` | `30m` | new: how long a question on screen waits before it goes to the issue |
 | `FACTORY_CHECK_TIMEOUT`, `FACTORY_LANE_TIMEOUT` | `21600`, `3600` | the checks' `timeout`: a backstop for a whole check, which may verify many commits |
 
 ### Forks
@@ -497,8 +498,8 @@ What `drive.test.sh` exercises:
 - **Retries:** a failed build check whose complaint the next attempt reads.
 - **Stops:** a `needs_info` intake stopped at the gate.
 - **Reruns:** a rerun that reuses the kept box.
-- **Questions:** a question answered in the box; a question nobody answers,
-  taken to the issue with the box stopped; a worker that records a decision
+- **Questions:** a question answered in the box; a question that waits
+  long for its answer, with no time limit; a worker that records a decision
   for a person.
 - **Labels:** a manual run whose labels are left alone.
 - **ADR review:** a run that parks for review, revises after a round of

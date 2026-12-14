@@ -162,26 +162,17 @@ ensure_box() {
 # agent_turn: wait for the worker's turn to end. Handles what Gas City's
 # wake order did: a usage limit (wait for the reset, then tell it to carry
 # on), other API errors (back off and carry on), a quiet turn (nudge), and a
-# question for a person (leave it to them; the box shows it). Sets TURN_ERR
+# question for a person (leave it to them, however long they take). Sets TURN_ERR
 # and returns 1 when the turn cannot be finished.
 agent_turn() {
-  local after="" res rc held nudges=0 errors=0 transport=0 is_err ts text hit wake idle limit question
+  local after="" res rc held nudges=0 errors=0 transport=0 is_err ts text hit wake idle
   TURN_ERR=""
   while :; do
-    idle=${FACTORY_TURN_IDLE:-30m} limit=""
-    # While a question is on screen: no nudges, and only so long for a
-    # person to answer it in the box.
-    if [ "$(rget "$RUN" status)" = needs-input ]; then idle="" limit=${FACTORY_QUESTION_WAIT:-30m}; fi
-    res=$(box_wait "$BOX" "$idle" "$after" "$limit"); rc=$?
-    if [ "$rc" -eq 124 ] && [ -n "$limit" ]; then
-      # Nobody answered: take the question to the issue and stop the box,
-      # rather than leave it running for a person who is not watching it.
-      question=$(box_capture "$BOX" 30 | grep -v '^[[:space:]]*$' | tail -n 15 | tr -s ' ' | tr '\n' ' ' | cut -c1-600)
-      box_dismiss "$BOX" || true
-      rset "$RUN" status=running "needs_human=the worker asked: $question"
-      TURN_ERR="needs-human: the worker asked a question nobody answered in the box within $limit"
-      return 1
-    fi
+    idle=${FACTORY_TURN_IDLE:-30m}
+    # While a question is on screen: no nudges and no time limit; it waits
+    # for a person to answer it in the box.
+    [ "$(rget "$RUN" status)" = needs-input ] && idle=""
+    res=$(box_wait "$BOX" "$idle" "$after"); rc=$?
     if [ "$rc" -ne 0 ]; then
       transport=$((transport + 1))
       [ "$transport" -gt 10 ] && { TURN_ERR="cannot wait on box $BOX (exit $rc)"; return 1; }

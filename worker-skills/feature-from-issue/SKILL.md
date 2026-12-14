@@ -102,9 +102,8 @@ this box. When someone answers on
 the issue and labels it to build again, the run starts over in this same
 box, and intake reads their answer.
 
-A question you put to the chat instead stays on screen for 30 minutes; if
-nobody answers it in the box by then, the lead takes it to the issue the
-same way and stops the box.
+A question you put to the chat instead stays on screen until a person
+answers it in the box, however long that takes.
 
 ## Attempts and feedback
 

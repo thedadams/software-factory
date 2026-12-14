@@ -37,7 +37,10 @@ box_create() {
     -e "FEATURE_ISSUE_COMMENTS=${FEATURE_ISSUE_COMMENTS:-true}"
     -e "FEATURE_WORKFLOW=$workflow"
     -e "FEATURE_ADR_REVIEW=$adr"
-    -e "FEATURE_RUN_ID=$id")
+    -e "FEATURE_RUN_ID=$id"
+    # A permission prompt waits for a person instead of Claude Code
+    # refusing it after 2 minutes in an unattended session.
+    -e CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT=1)
   # GitHub: the worker's role, narrowed to this repository. TypeSafe: only
   # its API host. The lead can bind only what it was delegated.
   # Unset means the default secret name; set to empty binds nothing.
@@ -118,9 +121,6 @@ box_stop() { "$DISCOBOX" stop "$1" >/dev/null; }
 box_archive() { "$DISCOBOX" rm "$1" >/dev/null; }
 box_tag() { local b=$1; shift; "$DISCOBOX" tag "$b" "$@" >/dev/null; }
 box_capture() { "$DISCOBOX" capture "$1" --trim --scrollback "${2:-40}" 2>&1; }
-# box_dismiss: close a question the harness is showing (ASSUMED key name:
-# the reference shows Enter and C-c; Escape is Claude Code's dismiss key).
-box_dismiss() { "$DISCOBOX" send-key "$1" Escape >/dev/null; }
 
 # box_exec <box> <command...>: run a command in the box's source directory.
 box_exec() { local b=$1; shift; "$DISCOBOX" exec "$b" -- "$@"; }
