@@ -13,6 +13,10 @@
 #            -> publish -> report (always)
 #   conflict: resolve (rebase the PR the factory opened onto its base,
 #            verified, pushed); the poll starts it when that PR conflicts
+#   review:  address (a person's review of that PR, fixed and verified)
+#            -> code review loop -> respond (pushed, each item answered on
+#            the PR); the poll starts it on an allowlisted person's
+#            feedback, in the issue's kept box when there is one
 #
 # Each phase is a turn of the worker's Claude session (typed in with
 # `discobox send`, awaited with `discobox wait`), then a check script the
@@ -59,6 +63,11 @@ publish       agent  2 publish-recorded
 CONFLICT_PHASES="
 resolve       agent  3 conflict-resolved
 "
+REVIEW_PHASES="
+address       agent  3 review-addressed
+code-review   review 4 code-review-approved
+respond       agent  2 review-responded
+"
 # The ADR review's own worker phases, which run inside the adr-review
 # phase rather than in order.
 SUB_PHASES="
@@ -74,6 +83,7 @@ use_workflow() {
     feature) PHASE_TABLE=$FEATURE_PHASES SKILL=feature-from-issue ;;
     bugfix) PHASE_TABLE=$BUGFIX_PHASES SKILL=bugfix-from-issue ;;
     conflict) PHASE_TABLE=$CONFLICT_PHASES SKILL=feature-from-issue ;;
+    review) PHASE_TABLE=$REVIEW_PHASES SKILL=feature-from-issue ;;
     *) return 1 ;;
   esac
 }
@@ -89,7 +99,7 @@ phase_names() { awk 'NF { print $1 }' <<<"$PHASE_TABLE"; }
 review_lanes() {
   case $WORKFLOW:$1 in
     feature:design-review) echo "design-architecture design-testing design-security" ;;
-    feature:code-review) echo "code-correctness code-design code-tests code-security" ;;
+    feature:code-review|review:code-review) echo "code-correctness code-design code-tests code-security" ;;
     bugfix:design-review) echo "bugfix-design-rootcause bugfix-design-testing design-security" ;;
     bugfix:code-review) echo "bugfix-code-correctness bugfix-code-scope bugfix-code-tests code-security" ;;
   esac
@@ -119,16 +129,18 @@ fail_run() {
 # of the same issue kept (as Gas City reused a kept workspace), and wait
 # for its harness to come up.
 ensure_box() {
-  local repo num url pr_mode out
+  local repo num url pr_mode out bw=$WORKFLOW
+  # A review run works in the box that built the PR, with its context.
+  [ "$WORKFLOW" = review ] && bw=$(rget "$RUN" of | grep . || echo feature)
   BOX=$(rget "$RUN" box)
   if [ -z "$BOX" ]; then
     repo=$(rget "$RUN" repo) num=$(rget "$RUN" issue) url=$(rget "$RUN" url) pr_mode=$(rget "$RUN" pr_mode)
-    BOX=$(box_find "$repo" "$num" "$WORKFLOW")
+    BOX=$(box_find "$repo" "$num" "$bw")
     if [ -n "$BOX" ]; then
       log "reusing box $BOX from an earlier run of $repo#$num"
       if ! box_led "$BOX"; then
         log "box $BOX was kept by an earlier lead; asking a person to approve adopting it (console inbox, F4)"
-        box_adopt "$BOX" "Software factory lead: resume the $WORKFLOW run of $repo#$num in the box an earlier lead kept" \
+        box_adopt "$BOX" "Software factory lead: resume the $bw run of $repo#$num in the box an earlier lead kept" \
           || { fail_run start "adopting kept box $BOX was refused or failed"; return 1; }
         box_rebind "$BOX" "$repo" || { fail_run start "cannot give adopted box $BOX its secrets"; return 1; }
         log "adopted box $BOX and bound its secrets"
@@ -141,7 +153,7 @@ ensure_box() {
       box_skills "$BOX" || log "could not refresh the worker skills in $BOX; it keeps the ones it has"
       box_tag "$BOX" "feature.run_id=$RUN" feature.phase=starting feature.status=running
     else
-      out=$(box_create "$RUN" "$repo" "$num" "$url" "$pr_mode" "$WORKFLOW" "$(rget "$RUN" adr_review | grep . || echo never)" 2>&1) \
+      out=$(box_create "$RUN" "$repo" "$num" "$url" "$pr_mode" "$bw" "$(rget "$RUN" adr_review | grep . || echo never)" 2>&1) \
         || { fail_run start "cannot create the worker box: $(tail -n 1 <<<"$out")"; return 1; }
       BOX=$out
       log "created box $BOX (discobox:///$BOX) for $url"
@@ -440,15 +452,21 @@ adr_approved_before() {
   printf '%s' "$found"
 }
 
-# adr_feedback <round>: write the person's new reviews and comments into
-# the box, as <run>/adr-review/round-<n>/feedback.md, and the ids that each
-# need an answer as ids.txt. The lead fetches them, so the worker reads
-# only what the poll accepted from allowlisted users.
+# adr_feedback <round>: the ADR's review feedback, in
+# <run>/adr-review/round-<n>/.
 adr_feedback() {
-  local round=$1 url repo pr rid cid md="" ids="" out dir
+  pr_feedback "$RUN_HOME_DIR/adr-review/round-$1" "$(rget "$RUN" adr_new_reviews)" "$(rget "$RUN" adr_new_comments)" \
+    && wstate_set "$BOX" "feature.adr.round=$1" >/dev/null
+}
+
+# pr_feedback <dir> <review-ids> <comment-ids>: write a person's reviews and
+# comments on the run's PR into the box, as <dir>/feedback.md, and the ids
+# that each need an answer as ids.txt. The lead fetches them, so the worker
+# reads only what the poll accepted from allowlisted users.
+pr_feedback() {
+  local dir=$1 url repo pr rid cid md="" ids="" out
   url=$(rget "$RUN" pr_url) repo=$(rget "$RUN" repo); pr=${url##*/}
-  dir="$RUN_HOME_DIR/adr-review/round-$round"
-  for rid in $(rget "$RUN" adr_new_reviews); do
+  for rid in $2; do
     out=$(gh api "repos/$repo/pulls/$pr/reviews/$rid" \
       --jq '"## Review \(.id) by \(.user.login) (\(.state))\n\n\(.body // "")\n"') || return 1
     md+="$out"$'\n'
@@ -459,13 +477,12 @@ adr_feedback() {
     md+="$out"$'\n'
     ids+=$(gh api "repos/$repo/pulls/$pr/reviews/$rid/comments" --paginate --jq '.[] | "review-comment \(.id)"')$'\n'
   done
-  for cid in $(rget "$RUN" adr_new_comments); do
+  for cid in $3; do
     out=$(gh api "repos/$repo/issues/comments/$cid" --jq '"## Comment \(.id) by \(.user.login)\n\n\(.body)\n"') || return 1
     md+="$out"$'\n'; ids+="comment $cid"$'\n'
   done
   printf '%s' "$md" | box_put "$BOX" "$dir/feedback.md" || return 1
-  { grep . <<<"$ids" || true; } | box_put "$BOX" "$dir/ids.txt" || return 1
-  wstate_set "$BOX" "feature.adr.round=$round" >/dev/null
+  { grep . <<<"$ids" || true; } | box_put "$BOX" "$dir/ids.txt"
 }
 
 # run_adr_review: the person's review of the ADR. Publish it in a draft PR
@@ -556,8 +573,8 @@ report_run() {
   outcome=$(rget "$RUN" outcome); outcome=${outcome:-pass}
   rset "$RUN" "outcome=$outcome" phase=report
   pr_url=$(rget "$RUN" pr_url)
-  # A conflict run tells its PR itself; it has no report to write.
-  if [ -n "$BOX" ] && [ "$WORKFLOW" != conflict ]; then
+  # Conflict and review runs tell the PR themselves; no report to write.
+  if [ -n "$BOX" ] && [ "$WORKFLOW" != conflict ] && [ "$WORKFLOW" != review ]; then
     box_tag "$BOX" feature.phase=report
     if [ "$(rget "$RUN" sent)" != report:1 ]; then
       msg="Use the $SKILL skill, phase \`report\`. The run's outcome is $outcome."
@@ -571,6 +588,13 @@ report_run() {
     rset "$RUN" "pr_url=$pr_url"
   fi
   label_result
+  # The review watch starts from the finished PR, past its ADR review. A
+  # review run's PR was recorded as seen when the run started.
+  if [ "$outcome" = pass ] && [ -n "$pr_url" ]; then
+    case $WORKFLOW in feature|bugfix)
+      review_seen "$(rget "$RUN" repo)" "${pr_url##*/}" || log "could not record the reviews seen on $pr_url; the poll starts from what it finds" ;;
+    esac
+  fi
   if [ -n "$BOX" ]; then
     if [ "$outcome" = pass ] && [ -n "$pr_url" ]; then
       box_tag "$BOX" feature.status=passed
@@ -587,11 +611,18 @@ report_run() {
 
 # ------------------------------------------------------------------ main
 
-# conflict_ready: a conflict run's worker reads its PR from run.json.
-conflict_ready() {
-  [ "$WORKFLOW" = conflict ] || return 0
-  [ -n "$(rget "$RUN" pr_url)" ] || { fail_run start "a conflict run needs its pull request (pr_url)"; return 1; }
+# pr_ready: a conflict or review run's worker reads its PR from run.json;
+# a review run's feedback goes in <run>/pr-review/<run-id>/.
+pr_ready() {
+  case $WORKFLOW in conflict|review) ;; *) return 0 ;; esac
+  [ -n "$(rget "$RUN" pr_url)" ] || { fail_run start "a $WORKFLOW run needs its pull request (pr_url)"; return 1; }
   wstate_set "$BOX" "feature.pr_url=$(rget "$RUN" pr_url)" || { fail_run start "cannot record the pull request in $BOX"; return 1; }
+  [ "$WORKFLOW" = review ] || return 0
+  [ "$(rget "$RUN" phase)" = address ] || return 0   # written once, before the first phase
+  if ! pr_feedback "$RUN_HOME_DIR/pr-review/$RUN" "$(rget "$RUN" review_new_reviews)" "$(rget "$RUN" review_new_comments)" \
+     || ! wstate_set "$BOX" "feature.review.run=$RUN" >/dev/null; then
+    fail_run start "cannot fetch the review feedback"; return 1
+  fi
 }
 
 # drive <run-id>: drive one run to the end. Safe to run again after a stop.
@@ -605,7 +636,7 @@ drive() {
   [ "$(rget "$RUN" status)" = parked ] && { log "parked for ADR review; the poll resumes it"; return 0; }
   use_workflow "$(rget "$RUN" workflow | grep . || echo feature)" || die "run $RUN has an unknown workflow '$(rget "$RUN" workflow)'"
   BOX=""
-  if [ -z "$(rget "$RUN" outcome)" ] && ensure_box && conflict_ready; then
+  if [ -z "$(rget "$RUN" outcome)" ] && ensure_box && pr_ready; then
     for phase in $(phase_names); do
       # Resume: skip the phases before the recorded one.
       [ "$started" = 1 ] || [ "$phase" = "$(rget "$RUN" phase)" ] || [ -z "$(rget "$RUN" phase)" ] || continue

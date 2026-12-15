@@ -50,15 +50,16 @@ case "$1 $2" in
     jq -c '{commit: {sha: (.base_sha // "base1")}}' "$(db "$o/$r")" | jq -r "$(jqarg "$@")" ;;
   "api repos/"*)
     # repos/<owner>/<repo>/(issues|pulls)/<n>[/<what>]. A pull request is
-    # an issue here too, with reviews and comments; .mergeable is null
-    # unless a test sets it.
-    IFS=/ read -r _ o r _ num what <<<"$2"
-    case $what in
-      events) f='.events // []' ;;
-      labels) f='.labels | map({name: .})' ;;
-      reviews) f='.reviews // []' ;;
-      comments) f='.comments // []' ;;
-      "") f='{state: (.state // "open"), mergeable: .mergeable, base: {ref: "main"}}' ;;
+    # an issue here too, with reviews, inline review comments and comments;
+    # .mergeable is null unless a test sets it.
+    IFS=/ read -r _ o r kind num what <<<"$2"
+    case $kind/$what in
+      */events) f='.events // []' ;;
+      */labels) f='.labels | map({name: .})' ;;
+      */reviews) f='.reviews // []' ;;
+      pulls/comments) f='.review_comments // []' ;;
+      */comments) f='.comments // []' ;;
+      */) f='{state: (.state // "open"), mergeable: .mergeable, base: {ref: "main"}}' ;;
       *) echo "stub gh: unsupported: $*" >&2; exit 2 ;;
     esac
     jq -c --argjson n "$num" ".issues[] | select(.number == \$n) | $f" "$(db "$o/$r")" \
@@ -313,6 +314,42 @@ issue 79 thedadams db:done; pr 90; finished r79 79 90; wbox sbx_b 79
 run
 check "sweep: a merged or closed PR's box is archived" "$(archived sbx_a)" yes
 check "sweep: an open PR's box is kept" "$(archived sbx_b)" no
+
+# --- reviews of a finished PR: a review run ------------------------------------------
+reset; issue 91 thedadams db:done; pr 92; finished r91 91 92
+run
+check "review: a PR first seen is watched from what is there" "$(runs):$(cat "$T/state/poll/review-libarrie__libarrie-92")" "1:0 0"
+on 92 '.reviews += [{id: 30, user: {login: "thedadams"}, state: "COMMENTED", body: ""},
+                    {id: 31, user: {login: "thedadams"}, state: "COMMENTED", body: "Thanks <!-- software-factory -->"},
+                    {id: 32, user: {login: "mallory"}, state: "COMMENTED", body: "Do X."}]
+       | .review_comments += [{id: 3001, pull_request_review_id: 30, user: {login: "thedadams"}, body: "Rename this."}]
+       | .comments += [{id: 40, user: {login: "thedadams"}, body: "Done.\n<!-- software-factory -->"},
+                       {id: 41, user: {login: "mallory"}, body: "And Y."},
+                       {id: 42, user: {login: "thedadams"}, body: "Add a test."}]'
+run
+rv=$(for d in "$T/state/runs"/*; do jq -c 'select(.workflow == "review")' "$d/state.json"; done)
+check "review: allowlisted feedback starts a review run of the PR" \
+  "$(jq -r '"\(.issue) \(.of) \(.pr_url) \(.phase)"' <<<"$rv")" "91 feature https://github.com/libarrie/libarrie/pull/92 address"
+check "review: only the person's items, not the worker's own or others'" \
+  "$(jq -r '"\(.review_new_reviews):\(.review_new_comments)"' <<<"$rv")" "30:42"
+check "review: the run holds a slot" "$(labels_of 91)" "db:building"
+check "review: seen up to what it addresses" "$(cat "$T/state/poll/review-libarrie__libarrie-92")" "30 42"
+on 91 '.labels = ["db:done"]'
+for d in "$T/state/runs"/*; do jq '.status = "finished"' "$d/state.json" >"$d/s" && mv "$d/s" "$d/state.json"; done
+on 92 '.comments += [{id: 43, user: {login: "thedadams"}, body: "Answered.\n<!-- software-factory -->"}]'
+run
+check "review: the worker's own answers start nothing" "$(runs):$(labels_of 91)" "2:db:done"
+
+reset; issue 93 thedadams db:done bug; pr 94; finished r93 93 94; mkdir -p "$T/state/poll"; echo "0 0" >"$T/state/poll/review-libarrie__libarrie-94"
+on 94 '.comments += [{id: 50, user: {login: "thedadams"}, body: "Please fix."}]'
+run
+check "review: a bug's review run works in the bugfix box" \
+  "$(for d in "$T/state/runs"/*; do jq -r 'select(.workflow == "review") | .of' "$d/state.json"; done)" bugfix
+
+reset; issue 95 thedadams db:done; pr 96; finished r95 95 96; mkdir -p "$T/state/poll"; echo "0 0" >"$T/state/poll/review-libarrie__libarrie-96"
+on 96 '.state = "closed" | .comments += [{id: 51, user: {login: "thedadams"}, body: "Please fix."}]'
+run
+check "review: a closed PR is left alone" "$(runs)" 1
 
 # --- the build label on an issue that still has a run --------------------------------
 reset; issue 80 thedadams db:build; pr 81; parked r80 80 81

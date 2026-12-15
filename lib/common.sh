@@ -82,6 +82,16 @@ run_ids() {
   for d in "$RUNS_DIR"/*/; do [ -d "$d" ] && d=${d%/} && printf '%s\n' "${d##*/}"; done | LC_ALL=C sort
 }
 
+# review_seen <repo> <pr>: record the PR's newest review and comment ids,
+# the worker's own included, as seen: the poll's review watch starts a
+# review run only on feedback newer than these.
+review_seen() {
+  local r c
+  r=$(gh api "repos/$1/pulls/$2/reviews" --paginate --jq '.[].id' | sort -n | tail -n 1) || return 1
+  c=$(gh api "repos/$1/issues/$2/comments" --paginate --jq '.[].id' | sort -n | tail -n 1) || return 1
+  mkdir -p "$FACTORY_STATE/poll" && echo "${r:-0} ${c:-0}" >"$FACTORY_STATE/poll/review-${1//\//__}-$2"
+}
+
 # active_run_for <repo> <number>: the id of an unfinished run for the issue.
 active_run_for() {
   local id

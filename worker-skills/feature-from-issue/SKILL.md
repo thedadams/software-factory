@@ -1,6 +1,6 @@
 ---
 name: feature-from-issue
-description: Run one phase of the feature-from-issue workflow in this worker box (intake, workspace, plan, design-revise, adr-publish, adr-revise, implement, code-fix, publish, report; resolve in a conflict run). Use whenever the factory's lead sends "Use the feature-from-issue skill, phase <name>". The lead drives the phases and checks each one; do only the phase you were given.
+description: Run one phase of the feature-from-issue workflow in this worker box (intake, workspace, plan, design-revise, adr-publish, adr-revise, implement, code-fix, publish, report; resolve in a conflict run; address, code-fix and respond in a review run). Use whenever the factory's lead sends "Use the feature-from-issue skill, phase <name>". The lead drives the phases and checks each one; do only the phase you were given.
 ---
 
 # feature-from-issue: one phase at a time
@@ -24,6 +24,10 @@ each round of a person's review, adr-revise; then implement, code-fix
 A conflict run is different: the lead sends only `resolve`, to rebase a
 pull request the factory opened earlier onto its base branch, once that PR
 conflicts with it.
+
+So is a review run, which addresses a person's review of a pull request the
+factory opened earlier: `address`, then `code-fix` after each code review
+round, then `respond`.
 
 ## The ADR and the person who reviews it
 

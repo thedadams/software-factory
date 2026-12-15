@@ -257,6 +257,41 @@ resolve it waits until the base moves on. To try again sooner, delete
 that file and put `db:done` back on the issue. Remove `db:done` from an
 issue to stop the factory watching its PR.
 
+## Reviewing a finished pull request
+
+Review the factory's PR as you would anyone's: comment on its lines and
+submit the review, or comment on the PR. Each poll checks the PRs of
+`db:done` issues for feedback from a user in `FEATURE_AUTO_ALLOW`, newer
+than what it has seen (`poll/review-<repo>-<pr>` in the lead's state):
+
+- a submitted review with a body, an inline comment, or a PR comment
+  counts. An approval with no body does not, so approving starts nothing;
+- the worker's own comments end with `<!-- software-factory -->` and never
+  count, so a factory that uses your account does not answer itself.
+
+New feedback starts a **review run**: the issue moves to `db:building`,
+taking a run slot, and the run works in the issue's kept box, with the
+context of the run that built the PR (a fresh box if it's gone). The lead
+puts your words in the box (`pr-review/<run>/feedback.md`), then:
+
+1. `address` makes each change you asked for as new commits on top of the
+   pushed branch (never rewriting it), and answers every item by its id.
+   Where it thinks a request is a mistake, it says why and leaves the
+   code for you to decide. The `review-addressed` check requires an answer
+   for each item, a committed clone and a passing verify.
+2. `code-review` runs the feature workflow's four code reviewers over the
+   branch, with `code-fix` after each round, as in a feature run.
+3. `respond` pushes (a plain push: the branch only gained commits) and
+   answers each inline comment in its thread and the rest in one PR
+   comment. The `review-responded` check requires the branch pushed.
+
+On a pass the issue goes back to `db:done`, and the poll watches the PR
+again. Feedback you leave while a run is working starts the next run once
+it finishes. A failure gets `db:failed`; put `db:done` back to have the
+poll watch the PR again. A PR the lead first sees (one finished before
+this feature) is watched from what is already on it; a run that finishes
+now records its PR's reviews so far, so the ADR review never counts.
+
 ### What the lead handles that Gas City needed extra parts for
 
 - **Usage limits.** When a turn ends, the lead reads the worker's
@@ -508,6 +543,10 @@ What `drive.test.sh` exercises:
   feedback (back through the design reviewers), parks again, then
   implements once approved. `poll.test.sh` covers what resumes a parked
   run: whose feedback and labels count, capacity, and closed PRs.
+- **PR reviews:** a review run in the issue's kept box: the person's
+  feedback reaches the worker, the change is code reviewed and pushed.
+  `poll.test.sh` covers what starts one: whose feedback counts, the
+  worker's own answers, and closed PRs.
 - **Bug fixes:** a full bugfix run, including a reproduction that doesn't
   show the bug at first; a fix that edits the frozen reproduction; a bugfix
   run that doesn't reuse a feature run's kept box.

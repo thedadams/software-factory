@@ -208,6 +208,13 @@ case $phase in
     echo c >c.txt; git add c.txt; git commit -q -m "feat: c"; git push -q push feature/20-c
     "$STUB_RS" set "feature.run_dir=$RUN_DIR" feature.vcs=git feature.base_branch=main feature.branch=feature/20-c \
       feature.push_repo=acme/widget "feature.work_dir=$WORK" feature.verify_command=true feature.step.resolve=pass ;;
+  address)
+    # A new commit on the pushed branch, and an answer for every item.
+    fb="$RUN_DIR/pr-review/$("$STUB_RS" get feature.review.run)"; cp "$fb/feedback.md" "$d/review-seen"
+    git checkout -q feature/1-x; echo y >>feature.txt; git commit -qam "fix: address review"
+    while read -r kind id; do printf '## %s %s\nDone.\n' "$kind" "$id"; done <"$fb/ids.txt" >"$fb/response.md"
+    "$STUB_RS" set feature.step.address=pass ;;
+  respond) git push -q -f push feature/1-x 2>/dev/null; "$STUB_RS" set feature.step.respond=pass ;;
   publish) "$STUB_RS" set feature.pr_url=https://github.com/acme/widget/pull/9 feature.step.publish=pass ;;
   report) echo "report" >"$RUN_DIR/report.md"; "$STUB_RS" set "feature.report_path=$RUN_DIR/report.md" feature.step.report=pass ;;
 esac
@@ -314,6 +321,7 @@ check "checks: run.json records the judged verdicts" \
   "$(jq -r '[.["feature.design_review.verdict"], .["feature.code_review.verdict"], .["feature.verify.status"]] | join(" ")' "$T/boxes/$B/home/feature-run/run.json")" \
   "approved approved pass"
 check "report: the PR is recorded" "$(st "$ID" pr_url)" https://github.com/acme/widget/pull/9
+check "report: the review watch starts from the finished PR" "$(cat "$T/state/poll/review-acme__widget-9")" "0 0"
 check "report: building swapped for done" "$(grep -c 'issue edit .* --remove-label db:building --add-label db:done' "$T/boxes/gh.log")" 1
 check "report: a passed box with a PR is stopped and kept" "$(cat "$T/boxes/$B/status"):$(tag_of "$B" feature.status)" "stopped:passed"
 drive "$ID"
@@ -517,8 +525,26 @@ check "adr: a changed ADR asks again" "$(st "$RID3" status)" parked
 rset_t "$RID3" --arg status finished
 unset STUB_VERIFY
 
+# --- a review run: a person's review of the PR, addressed in the kept box -------------
+: >"$T/boxes/gh.log"
+start_review() { bash -c '. "$1/lib/common.sh"; . "$1/lib/poll.sh"; start_run "$2" ready review "" "$3"' _ "$HERE/.." "$@" 2>/dev/null; }
+check "review: a run needs its pull request" "$(start_review "$URL" "" || echo refused)" refused
+VID=$(start_review "$URL" https://github.com/acme/widget/pull/9)
+rset_t "$VID" --arg of feature --arg review_new_reviews 501 --arg review_new_comments 601
+KEPT=$(st "$IDR" box)
+drive "$VID"; VRUN="$T/boxes/$KEPT/home/feature-run"
+check "review: it works in the issue's kept box" "$(st "$VID" box):$(grep -c 'reusing box' "$T/state/runs/$VID/drive.log")" "$KEPT:1"
+check "review: address, a code review round, then respond, with no report" \
+  "$(tail -n 3 "$T/boxes/$KEPT/phases" | tr '\n' ' ')" "address:1 code-fix:1 respond:1 "
+check "review: the person's words reach the worker" "$(grep -c -e 'Use JSON.' -e 'Why not streaming?' -e 'Add a flag too.' "$T/boxes/$KEPT/review-seen")" 3
+check "review: every item to answer is listed" "$(tr '\n' ',' <"$VRUN/pr-review/$VID/ids.txt")" "review 501,review-comment 7001,comment 601,"
+check "review: the code reviewers reviewed the change" "$(reviews "$VRUN/code-review/attempt-1" correctness design tests security)" 4
+check "review: the fix is pushed" "$(git --git-dir="$T/origin.git" log -1 --format=%s feature/1-x)" "fix: address review"
+check "review: passes, back to done, box kept" \
+  "$(st "$VID" outcome):$(grep -c -- '--remove-label db:building --add-label db:done' "$T/boxes/gh.log"):$(cat "$T/boxes/$KEPT/status")" "pass:1:stopped"
+
 # --- status --------------------------------------------------------------------------
-check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 21
+check "status: lists every run" "$(bash "$FACTORY" status | tail -n +2 | wc -l | tr -d ' ')" 22
 check "status: shows each run's workflow" "$(bash "$FACTORY" status | grep -c ' bugfix ')" 3
 
 echo

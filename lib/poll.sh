@@ -31,6 +31,16 @@
 # commit of the base branch (poll/conflict-<repo>-<pr> holds the last one
 # tried), so a run that cannot resolve it waits for the base to move.
 #
+# Each poll also watches those pull requests for a person's review: a
+# submitted review, an inline comment or a PR comment from an allowlisted
+# user, newer than poll/review-<repo>-<pr> (the newest review and comment
+# ids already seen), starts a review run in the issue's kept box. It
+# addresses the items, has them code reviewed, pushes, and answers each
+# on the PR. The worker ends what it posts with <!-- software-factory -->,
+# and those are never feedback, so a factory that uses its owner's account
+# does not answer itself. A PR first seen with no ids file starts from
+# what is there; the run that opened it records them when it finishes.
+#
 # The issue's other labels pick the workflow: one that also carries the bug
 # label (FEATURE_AUTO_BUG_LABEL, default "bug") runs the bugfix workflow;
 # any other runs the feature workflow. A feature issue that also carries
@@ -285,6 +295,60 @@ EOF
     done
   }
 
+  # _address_reviews: a review run for each finished issue whose open pull
+  # request has an allowlisted person's feedback since it was last seen.
+  # shellcheck disable=SC2016 # $bug and $m are jq's variables, not the shell's
+  _address_reviews() {
+    local repo issues num url of pr_url pr st f seen_r seen_c rs cs out id
+    local mine='"<!-- software-factory -->" as $m'
+    for repo in "${repos[@]}"; do
+      [ -n "$repo" ] || continue
+      issues=$(gh issue list --repo "$repo" --label "$L_DONE" --state open --limit 100 --json number,url,labels \
+        --jq "$bug_json"' as $bug | .[] | "\(.number) \(.url) \(if $bug != "" and any(.labels[]; .name == $bug) then "bugfix" else "feature" end)"') \
+        || { log "$repo: cannot list $L_DONE issues; will retry"; continue; }
+      while read -r num url of; do
+        [ -n "$num" ] || continue
+        active_run_for "$repo" "$num" >/dev/null && continue
+        pr_url=$(_pr_of "$repo" "$num"); [ -n "$pr_url" ] || continue
+        pr=${pr_url##*/}
+        st=$(gh api "repos/$repo/pulls/$pr" --jq .state 2>/dev/null) && [ "$st" = open ] || continue
+        f="$STATE/review-${repo//\//__}-$pr"
+        if ! read -r seen_r seen_c <"$f" 2>/dev/null; then
+          review_seen "$repo" "$pr" && log "$repo#$num: watching $pr_url for reviews from here on"
+          continue
+        fi
+        # Reviews with a body, or an inline comment, and PR comments: newer,
+        # from an allowlisted user, and not the worker's own.
+        if ! rs=$( { gh api "repos/$repo/pulls/$pr/reviews" --paginate \
+                       --jq "$mine"' | .[] | select((.body // "") != "" and ((.body // "") | contains($m) | not)) | "\(.id) \(.user.login)"' \
+                     && gh api "repos/$repo/pulls/$pr/comments" --paginate \
+                       --jq "$mine"' | .[] | select(.body | contains($m) | not) | "\(.pull_request_review_id) \(.user.login)"'; } ) \
+           || ! cs=$(gh api "repos/$repo/issues/$pr/comments" --paginate \
+                       --jq "$mine"' | .[] | select(.body | contains($m) | not) | "\(.id) \(.user.login)"'); then
+          log "$repo#$num: cannot read the reviews of $pr_url; will retry"; continue
+        fi
+        rs=$(while read -r id who; do [ -n "$id" ] && [ "$id" -gt "$seen_r" ] && _allowed "$who" && echo "$id"; done <<<"$rs" | sort -nu | tr '\n' ' ')
+        cs=$(while read -r id who; do [ -n "$id" ] && [ "$id" -gt "$seen_c" ] && _allowed "$who" && echo "$id"; done <<<"$cs" | sort -nu | tr '\n' ' ')
+        { [ -n "${rs// /}" ] || [ -n "${cs// /}" ]; } || continue
+        if [ "$active" -ge "$MAX_ACTIVE" ]; then
+          log "$repo#$num: $pr_url has a review to address; waiting for a slot ($active of $MAX_ACTIVE runs active)"; continue
+        fi
+        out=$(start_preflight 2>&1) || { log "$repo#$num: preflight failed; will retry: $out"; continue; }
+        _swap "$repo" "$num" "$L_DONE" "$L_BUILDING" || { log "$repo#$num: cannot claim; will retry"; continue; }
+        if out=$(start_run "$url" "$PR_MODE" review "" "$pr_url" 2>&1) && id=$(tail -n 1 <<<"$out") \
+           && rset "$id" "of=$of" "review_new_reviews=${rs% }" "review_new_comments=${cs% }"; then
+          # Seen up to what the run addresses; anything newer starts the next run.
+          echo "$(tr ' ' '\n' <<<"$seen_r $rs" | grep . | sort -n | tail -n 1) $(tr ' ' '\n' <<<"$seen_c $cs" | grep . | sort -n | tail -n 1)" >"$f"
+          active=$((active + 1)); launched=$((launched + 1))
+          log "$repo#$num: $pr_url has a review to address (reviews: ${rs:-none}, comments: ${cs:-none}); review run $id started"
+        else
+          _swap "$repo" "$num" "$L_BUILDING" "$L_DONE"
+          log "$repo#$num: cannot start a review run; will retry: $(tail -n 1 <<<"$out")"
+        fi
+      done <<<"$issues"
+    done
+  }
+
   IFS=',' read -r -a repos <<<"${REPOS// /}"
   # Each candidate as "<number> <url> <workflow> <skip-adr|->". gh's --jq
   # takes no --arg, so the labels go in as jq string literals; an empty bug
@@ -309,6 +373,7 @@ EOF
   _sweep_closed
   # Finished work before new work, as with parked runs.
   _resolve_conflicts
+  _address_reviews
 
   for repo in "${repos[@]}"; do
     [ -n "$repo" ] || continue
@@ -386,10 +451,10 @@ start_run() {
     || { echo "not a GitHub issue URL: $url" >&2; return 1; }
   owner=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]} num=${BASH_REMATCH[3]}
   case "$pr_mode" in none|draft|ready) ;; *) echo "pr mode must be none, draft, or ready" >&2; return 1 ;; esac
-  case "$workflow" in feature|bugfix|conflict) ;; *) echo "workflow must be feature, bugfix or conflict" >&2; return 1 ;; esac
+  case "$workflow" in feature|bugfix|conflict|review) ;; *) echo "workflow must be feature, bugfix, conflict or review" >&2; return 1 ;; esac
   local pr_url=${5:-}
-  [ "$workflow" != conflict ] || [[ "$pr_url" =~ ^https://github\.com/$owner/$name/pull/[0-9]+$ ]] \
-    || { echo "a conflict run needs a pull request of $owner/$name, not '$pr_url'" >&2; return 1; }
+  case $workflow in conflict|review) [[ "$pr_url" =~ ^https://github\.com/$owner/$name/pull/[0-9]+$ ]] \
+    || { echo "a $workflow run needs a pull request of $owner/$name, not '$pr_url'" >&2; return 1; } ;; esac
   # ADR review needs a PR to hold the ADR, and is for features only.
   local adr=${4:-${FEATURE_ADR_REVIEW:-always}}
   case "$adr" in always|never) ;; *) echo "the ADR review must be always or never" >&2; return 1 ;; esac
@@ -408,7 +473,8 @@ start_run() {
     [ -e "$(run_dir "$id")" ] || return 1
     n=$((n + 1)); id="$base-$n"
   done
-  local first=intake; [ "$workflow" = conflict ] && first=resolve
+  local first=intake
+  case $workflow in conflict) first=resolve ;; review) first=address ;; esac
   rset "$id" "id=$id" "url=$url" "repo=$owner/$name" "issue=$num" "pr_mode=$pr_mode" "workflow=$workflow" "adr_review=$adr" \
     "pr_url=$pr_url" status=new "phase=$first" "created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
   printf '%s\n' "$id"

@@ -64,7 +64,8 @@ If a conflict needs a decision about what the product should do, because
 both sides changed the same behavior in incompatible ways, do not guess.
 Record `feature.needs_human=<the question, with both sides>` and
 `feature.stop_reason=resolve: needs a person`, comment the question on the
-PR, record `feature.step.resolve=fail`, and end your turn.
+PR (ending with the line `<!-- software-factory -->`), record
+`feature.step.resolve=fail`, and end your turn.
 
 ## 4. Verify and push
 
@@ -84,7 +85,9 @@ on `push`, fetch it and start this phase over from section 2.
 
 Comment on the PR: that the branch was rebased onto `BASE` (its commit
 ids changed), which files conflicted, how you resolved each, and that the
-verify command passed. Then:
+verify command passed. End the comment with the line
+`<!-- software-factory -->`, so the lead does not take it for a review.
+Then:
 
 ```sh
 rs set "feature.run_dir=$RUN_DIR" feature.vcs=<VCS> feature.base_branch=<BASE> \
