@@ -3,6 +3,7 @@
 #
 #   factory serve                     the loop the lead box's service runs
 #   factory poll                      one label poll, now
+#   factory start                     undo pause
 #   factory start <issue-url> [--pr-mode none|draft|ready]
 #                 [--workflow feature|bugfix]
 #                                     start a run by hand (no labels needed;
@@ -10,6 +11,8 @@
 #   factory drive <run-id>            drive one run (serve starts these)
 #   factory status                    every run, and where it stands
 #   factory log <run-id>              a run's driver log
+#   factory pause [reason]            stop polling labels and starting
+#                                     drivers; running drivers carry on
 #
 # State: $FACTORY_STATE (default ~/.local/state/software-factory).
 set -uo pipefail
@@ -22,7 +25,7 @@ FACTORY_DIR=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=../lib/box.sh
 . "$FACTORY_DIR/lib/box.sh"
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 # ensure_driver <run-id>: a drive process for the run, unless one is alive.
 ensure_driver() {
@@ -39,8 +42,25 @@ ensure_driver() {
   echo "$!" >"$pidf"
 }
 
+# The pause marker: while it exists, serve polls no labels and starts no
+# drivers. It holds who paused, when, and why. A bare `start` removes it.
+PAUSE_FILE="$FACTORY_STATE/paused"
+
+cmd_pause() {
+  mkdir -p "$FACTORY_STATE"
+  if [ -f "$PAUSE_FILE" ]; then echo "already paused: $(cat "$PAUSE_FILE")"; return 0; fi
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) by ${USER:-?}${*:+: $*}" >"$PAUSE_FILE"
+  echo "paused. Running drivers carry on; no new polls or drivers until 'factory start'."
+}
+
+cmd_unpause() {
+  if [ ! -f "$PAUSE_FILE" ]; then echo "not paused"; return 0; fi
+  rm -f "$PAUSE_FILE"
+  echo "resumed; serve picks up on its next tick."
+}
+
 cmd_serve() {
-  local tick=${FACTORY_TICK:-60} last_poll=0 t id warned=""
+  local tick=${FACTORY_TICK:-60} last_poll=0 t id warned="" paused=""
   mkdir -p "$RUNS_DIR"
   # shellcheck disable=SC2034 # LOG_TAG is read by log() in lib/common.sh
   LOG_FILE="$FACTORY_STATE/serve.log" LOG_TAG=serve
@@ -56,6 +76,12 @@ cmd_serve() {
       warned=1; sleep "$tick"; continue
     fi
     warned=""
+    if [ -f "$PAUSE_FILE" ]; then
+      [ -n "$paused" ] || log "paused ($(cat "$PAUSE_FILE")); 'factory start' to continue"
+      paused=1; sleep "$tick"; continue
+    fi
+    [ -z "$paused" ] || log "resumed"
+    paused=""
     t=$(date +%s)
     if [ $((t - last_poll)) -ge "${FACTORY_POLL_INTERVAL:-900}" ]; then
       ( poll_once ) || log "poll failed; see $FACTORY_STATE/poll/poll.log"
@@ -92,6 +118,7 @@ cmd_drive() {
 
 cmd_status() {
   local id
+  [ ! -f "$PAUSE_FILE" ] || echo "PAUSED $(cat "$PAUSE_FILE")"
   printf '%-42s %-8s %-8s %-14s %-4s %-12s %s\n' RUN WORKFLOW OUTCOME PHASE TRY STATUS BOX
   for id in $(run_ids); do
     local p; p=$(rget "$id" phase)
@@ -106,7 +133,7 @@ case "${1:-}" in
   serve) cmd_serve ;;
   poll) load_credentials; mkdir -p "$RUNS_DIR"; poll_once ;;
   start)
-    shift; url=${1:-}; [ -n "$url" ] || usage 1; shift
+    shift; url=${1:-}; [ -n "$url" ] || { cmd_unpause; exit 0; }; shift
     mode=${FEATURE_AUTO_PR_MODE:-ready} workflow=feature
     while [ $# -gt 0 ]; do
       case $1 in
@@ -120,6 +147,7 @@ case "${1:-}" in
     start_run "$url" "$mode" "$workflow" ;;
   drive) shift; cmd_drive "$@" ;;
   status) cmd_status ;;
+  pause) shift; cmd_pause "$@" ;;
   log) shift; cat "$(run_dir "${1:?run id}")/drive.log" ;;
   -h|--help|help) usage 0 ;;
   *) usage 1 ;;

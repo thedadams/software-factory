@@ -37,7 +37,7 @@ Nothing here has been started yet. See [Starting it](#starting-it).
 
 | Path | What it is | Was in Gas City |
 |---|---|---|
-| `bin/factory` | The lead: `serve`, `poll`, `start`, `drive`, `status`, `log` | the controller, `gc sling` |
+| `bin/factory` | The lead: `serve`, `poll`, `start`, `drive`, `status`, `log`, `pause` | the controller, `gc sling` |
 | `lib/drive.sh` | The run driver: phases, attempts, review rounds, report | `formulas/feature-from-issue.toml` and the formula engine |
 | `lib/poll.sh` | The label poller | `scripts/poll-labels.sh`, `orders/feature-from-issue-poll.toml` |
 | `lib/limits.sh` | Usage-limit reset times | `assets/session-wake/wake.sh` |
@@ -425,7 +425,18 @@ discobox ls --tag feature.run                              # the worker boxes
 discobox capture <box>                                     # what a worker shows
 discobox exec software-factory -- bin/factory start https://github.com/libarrie/libarrie/issues/12
 discobox exec software-factory -- bin/factory start https://github.com/libarrie/libarrie/issues/13 --workflow bugfix
+discobox exec software-factory -- bin/factory pause "upgrading"   # stop polling and starting drivers
+discobox exec software-factory -- bin/factory start                 # carry on
 ```
+
+`pause` leaves a marker, `$FACTORY_STATE/paused`, that `serve` checks on
+every tick. While it is there the lead polls no labels and starts no
+drivers, neither for new runs nor to restart a run whose driver died.
+Drivers that are already running carry on to their end, so to bring the
+factory fully to rest, pause it and wait until `bin/factory status` shows
+no run moving. A bare `start`, with no issue, removes the marker. The
+marker outlives a reboot. `serve` keeps the box's
+keepalive while paused.
 
 ### The manager session
 
